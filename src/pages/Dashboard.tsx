@@ -2,10 +2,12 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import { Activity, CheckCircle2, AlertTriangle, Settings, RefreshCw, Zap, Server, Database, ChevronDown, Info, BookOpen, Clock, FlaskConical } from 'lucide-react';
 import { fetchSnapshotHistory, githubFetchInfo, RateLimitError } from '../api';
 import type { SnapshotHistory } from '../api';
-import { functionHistory, functionSummaries, toChartPoints, uniqueFunction } from '../metrics';
+import { functionHistory, functionSummaries, toChartPoints, toRelativePoints, uniqueFunction } from '../metrics';
 import MetricChart from '../components/MetricChart';
 import { FunctionHistoryTable, FunctionsTable } from '../components/FunctionTables';
 import TrendAlerts from '../components/TrendAlerts';
+import HistoryRange from '../components/HistoryRange';
+import type { IndexRange } from '../components/HistoryRange';
 import { capRuleApplies, findTrends } from '../trends';
 import type { MetricSeries } from '../components/MetricChart';
 import '../App.css';
@@ -31,6 +33,10 @@ function Dashboard() {
   // Bumped by the refresh button, so applying the same URL again reloads it.
   const [reloadCount, setReloadCount] = useState(0);
   const [fetchInfo, setFetchInfo] = useState<{ fetchedAt: Date; freshUntil: Date } | null>(null);
+  // The section of the history the charts show; null is the whole history.
+  const [range, setRange] = useState<IndexRange | null>(null);
+  // Charts show percent change since the first visible snapshot instead of absolute values.
+  const [relative, setRelative] = useState(false);
 
   // Loading starts true and the apply handler resets it, so the effect only reports the result.
   useEffect(() => {
@@ -57,6 +63,7 @@ function Dashboard() {
     setError(null);
     setDataSourceUrl(tempUrl);
     setReloadCount(count => count + 1);
+    setRange(null);
   };
 
   const allFunctions = useMemo(() => {
@@ -70,6 +77,21 @@ function Dashboard() {
     () => (history ? toChartPoints(history.snapshots, selectedFunction) : []),
     [history, selectedFunction]
   );
+
+  // Every function has a point per snapshot, so a range stays valid when the function changes.
+  const visibleRange = useMemo<IndexRange>(
+    () => (range && range.endIndex < chartData.length ? range : { startIndex: 0, endIndex: Math.max(chartData.length - 1, 0) }),
+    [range, chartData.length]
+  );
+
+  const visibleData = useMemo(
+    () => chartData.slice(visibleRange.startIndex, visibleRange.endIndex + 1),
+    [chartData, visibleRange]
+  );
+
+  const relativeData = useMemo(() => (relative ? toRelativePoints(visibleData) : null), [relative, visibleData]);
+  const shownData = relativeData ? relativeData.points : visibleData;
+  const bases = relativeData?.bases;
 
   const summaries = useMemo(() => (history ? functionSummaries(history.snapshots) : []), [history]);
 
@@ -289,24 +311,52 @@ function Dashboard() {
                   </div>
                 </div>
               </div>
-              
+
+              <div className="px-6 pt-6 flex items-center gap-3" role="group" aria-label="Chart values">
+                <span className="text-xs text-[#00ff9d] font-bold uppercase tracking-widest">VALUES:</span>
+                {[{ value: false, label: 'Absolute' }, { value: true, label: '% change' }].map(option => (
+                  <button
+                    key={option.label}
+                    type="button"
+                    aria-pressed={relative === option.value}
+                    onClick={() => setRelative(option.value)}
+                    className={`glass-button px-3 py-2 text-xs uppercase ${relative === option.value ? 'bg-[#00ff9d]/20 underline' : 'opacity-70'}`}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+              {relative && (
+                <p className="px-6 pt-2 text-[10px] text-[#00ff9d]/60 uppercase">
+                  Percent change since the first visible snapshot. A series that is unknown or 0 there starts from its first known non-zero value.
+                </p>
+              )}
+
+              {chartData.length > 1 && <HistoryRange data={chartData} range={visibleRange} onChange={setRange} />}
+
               <MetricChart
                 title="CPU instructions"
                 unit="instructions"
-                data={chartData}
+                data={shownData}
                 series={CPU_SERIES}
+                bases={bases}
+                fitAxis={range !== null}
               />
               <MetricChart
                 title="Ledger bytes"
                 unit="bytes"
-                data={chartData}
+                data={shownData}
                 series={BYTES_SERIES}
+                bases={bases}
+                fitAxis={range !== null}
               />
               <MetricChart
                 title="Footprint entries"
                 unit="entries"
-                data={chartData}
+                data={shownData}
                 series={ENTRIES_SERIES}
+                bases={bases}
+                fitAxis={range !== null}
               />
               {selectedFunction === 'all' ? (
                 <FunctionsTable summaries={summaries} onSelect={setSelectedFunction} />
