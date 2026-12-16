@@ -2,7 +2,8 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import { Activity, CheckCircle2, AlertTriangle, Settings, RefreshCw, Zap, Server, Database, ChevronDown, Info, BookOpen, Clock, FlaskConical } from 'lucide-react';
 import { fetchSnapshotHistory, githubFetchInfo, RateLimitError } from '../api';
 import type { SnapshotHistory } from '../api';
-import { functionHistory, functionSummaries, toChartPoints, uniqueFunction } from '../metrics';
+import { comparisonRows, functionHistory, functionKey, functionSummaries, MAX_COMPARED, toChartPoints, uniqueFunction } from '../metrics';
+import type { MetricKey } from '../metrics';
 import MetricChart from '../components/MetricChart';
 import { FunctionHistoryTable, FunctionsTable } from '../components/FunctionTables';
 import TrendAlerts from '../components/TrendAlerts';
@@ -14,18 +15,32 @@ import '../App.css';
 const CPU_SERIES: MetricSeries[] = [{ key: 'cpu_instructions', name: 'CPU_INSTRUCTIONS', color: '#00ff9d' }];
 const BYTES_SERIES: MetricSeries[] = [
   { key: 'read_bytes', name: 'READ_BYTES', color: '#00ff9d' },
-  { key: 'write_bytes', name: 'WRITE_BYTES', color: '#ff0080', dashed: true },
+  { key: 'write_bytes', name: 'WRITE_BYTES', color: '#ff0080', dash: '6 4' },
 ];
 const ENTRIES_SERIES: MetricSeries[] = [
   { key: 'read_entries', name: 'ALL_ENTRIES', color: '#00ff9d' },
-  { key: 'write_entries', name: 'READ_WRITE_ENTRIES', color: '#ff0080', dashed: true },
+  { key: 'write_entries', name: 'READ_WRITE_ENTRIES', color: '#ff0080', dash: '6 4' },
 ];
+
+// Comparing functions gives each metric its own chart, with one line per function.
+const COMPARE_METRICS: { key: MetricKey; title: string; unit: string }[] = [
+  { key: 'cpu_instructions', title: 'CPU instructions', unit: 'instructions' },
+  { key: 'read_bytes', title: 'Read bytes', unit: 'bytes' },
+  { key: 'write_bytes', title: 'Write bytes', unit: 'bytes' },
+  { key: 'read_entries', title: 'All footprint entries', unit: 'entries' },
+  { key: 'write_entries', title: 'Read-write footprint entries', unit: 'entries' },
+];
+// One color and one dash pattern per compared function (MAX_COMPARED of each), so lines differ without color.
+const COMPARE_COLORS = ['#00ff9d', '#ff0080', '#00b3ff', '#ffd400', '#b266ff'];
+const COMPARE_DASHES = [undefined, '8 4', '2 3', '12 3 2 3', '1 6'];
 
 function Dashboard() {
   const [history, setHistory] = useState<SnapshotHistory | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
-  const [selectedFunction, setSelectedFunction] = useState<string>('all');
+  // No names: all functions (the sum). One name: that function. Several: compared side by side.
+  const [selection, setSelection] = useState<string[]>([]);
+  const selectedFunction = selection.length === 0 ? 'all' : selection.length === 1 ? selection[0] : null;
   const [dataSourceUrl, setDataSourceUrl] = useState<string>('');
   const [tempUrl, setTempUrl] = useState<string>('');
   // Bumped by the refresh button, so applying the same URL again reloads it.
@@ -67,18 +82,28 @@ function Dashboard() {
   }, [history]);
 
   const chartData = useMemo(
-    () => (history ? toChartPoints(history.snapshots, selectedFunction) : []),
+    () => (history && selectedFunction !== null ? toChartPoints(history.snapshots, selectedFunction) : []),
     [history, selectedFunction]
   );
+
+  const comparison = useMemo(() => {
+    if (!history || selectedFunction !== null) return [];
+    const series = selection.map((name, i) => ({ key: functionKey(name), name, color: COMPARE_COLORS[i], dash: COMPARE_DASHES[i] }));
+    return COMPARE_METRICS.map(m => ({ ...m, series, data: comparisonRows(history.snapshots, selection, m.key) }));
+  }, [history, selection, selectedFunction]);
 
   const summaries = useMemo(() => (history ? functionSummaries(history.snapshots) : []), [history]);
 
-  const selectedHistory = useMemo(
-    () => (history && selectedFunction !== 'all' ? functionHistory(history.snapshots, selectedFunction) : []),
-    [history, selectedFunction]
+  // One history table per selected function: the charts' numbers as text.
+  const selectedHistories = useMemo(
+    () => (history ? selection.map(name => ({ name, rows: functionHistory(history.snapshots, name) })) : []),
+    [history, selection]
   );
 
-  const showAllFunctions = useCallback(() => setSelectedFunction('all'), []);
+  const selectOne = useCallback((name: string) => setSelection(name === 'all' ? [] : [name]), []);
+  const showAllFunctions = useCallback(() => setSelection([]), []);
+  const toggleCompared = (name: string) =>
+    setSelection(current => (current.includes(name) ? current.filter(n => n !== name) : [...current, name].slice(0, MAX_COMPARED)));
 
   const trends = useMemo(() => (history ? findTrends(history.snapshots) : []), [history]);
   const capRuleUsable = useMemo(() => (history ? capRuleApplies(history.snapshots) : false), [history]);
@@ -256,7 +281,7 @@ function Dashboard() {
               </div>
             </div>
 
-            <TrendAlerts trends={trends} capRuleApplies={capRuleUsable} onSelect={setSelectedFunction} />
+            <TrendAlerts trends={trends} capRuleApplies={capRuleUsable} onSelect={selectOne} />
 
             {/* Charts Section */}
             <div className="glass-panel overflow-hidden">
@@ -267,7 +292,11 @@ function Dashboard() {
                     RESOURCE_TELEMETRY
                   </h2>
                   <p className="text-[#00ff9d]/60 text-xs mt-2 uppercase">
-                    {selectedFunction === 'all' ? '> Aggregate cost across all vectors' : `> Vector footprint: ${selectedFunction}`}
+                    {selectedFunction === 'all'
+                      ? '> Aggregate cost across all vectors'
+                      : selectedFunction === null
+                        ? `> Comparing: ${selection.join(', ')}`
+                        : `> Vector footprint: ${selectedFunction}`}
                   </p>
                 </div>
                 
@@ -276,10 +305,13 @@ function Dashboard() {
                   <div className="relative w-full sm:w-64">
                     <select 
                       id="function-select"
-                      value={selectedFunction} 
-                      onChange={(e) => setSelectedFunction(e.target.value)}
+                      value={selectedFunction ?? ''} 
+                      onChange={(e) => selectOne(e.target.value)}
                       className="glass-input text-[#00ff9d] text-xs block w-full p-2 pr-10 outline-none appearance-none cursor-pointer uppercase font-mono"
                     >
+                      {selectedFunction === null && (
+                        <option value="" disabled className="bg-[#030303]">{selection.length} VECTORS COMPARED</option>
+                      )}
                       <option value="all" className="bg-[#030303]">* ALL_VECTORS (AGGREGATE)</option>
                       {allFunctions.map(fn => (
                         <option key={fn} value={fn} className="bg-[#030303]">{'>'} {fn}</option>
@@ -290,28 +322,55 @@ function Dashboard() {
                 </div>
               </div>
               
-              <MetricChart
-                title="CPU instructions"
-                unit="instructions"
-                data={chartData}
-                series={CPU_SERIES}
-              />
-              <MetricChart
-                title="Ledger bytes"
-                unit="bytes"
-                data={chartData}
-                series={BYTES_SERIES}
-              />
-              <MetricChart
-                title="Footprint entries"
-                unit="entries"
-                data={chartData}
-                series={ENTRIES_SERIES}
-              />
-              {selectedFunction === 'all' ? (
-                <FunctionsTable summaries={summaries} onSelect={setSelectedFunction} />
+              {allFunctions.length > 1 && (
+                <fieldset className="px-6 py-4 border-b border-[#00ff9d]/20 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+                  <legend className="sr-only">Compare functions</legend>
+                  <span aria-hidden="true" className="text-[#00ff9d] font-bold uppercase tracking-widest">COMPARE (UP TO {MAX_COMPARED}):</span>
+                  {allFunctions.map(name => (
+                    <label key={name} className="flex items-center gap-2 text-[#00ff9d]/80 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        className="accent-[#00ff9d]"
+                        checked={selection.includes(name)}
+                        disabled={!selection.includes(name) && selection.length >= MAX_COMPARED}
+                        onChange={() => toggleCompared(name)}
+                      />
+                      {name}
+                    </label>
+                  ))}
+                </fieldset>
+              )}
+
+              {selectedFunction === null ? (
+                comparison.map(c => <MetricChart key={c.key} title={c.title} unit={c.unit} data={c.data} series={c.series} />)
               ) : (
-                <FunctionHistoryTable name={selectedFunction} rows={selectedHistory} onBack={showAllFunctions} />
+                <>
+                  <MetricChart
+                    title="CPU instructions"
+                    unit="instructions"
+                    data={chartData}
+                    series={CPU_SERIES}
+                  />
+                  <MetricChart
+                    title="Ledger bytes"
+                    unit="bytes"
+                    data={chartData}
+                    series={BYTES_SERIES}
+                  />
+                  <MetricChart
+                    title="Footprint entries"
+                    unit="entries"
+                    data={chartData}
+                    series={ENTRIES_SERIES}
+                  />
+                </>
+              )}
+              {selectedFunction === 'all' ? (
+                <FunctionsTable summaries={summaries} onSelect={selectOne} />
+              ) : (
+                selectedHistories.map(h => (
+                  <FunctionHistoryTable key={h.name} name={h.name} rows={h.rows} onBack={showAllFunctions} />
+                ))
               )}
             </div>
           </div>

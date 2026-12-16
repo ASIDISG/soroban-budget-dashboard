@@ -133,3 +133,24 @@ export function functionSummaries(snapshots: Snapshot[]): FunctionSummary[] {
     return { name, latest, inLatestSnapshot: latestNames.has(name) };
   });
 }
+
+// Chart rows keyed by series: `commit` is the x-axis label, every other key one series.
+export type SeriesRow = { commit: string; [series: string]: string | number | null };
+
+// The most functions one comparison draws; more lines than this stop being readable.
+export const MAX_COMPARED = 5;
+
+// Series keys carry a prefix so a function called `commit` cannot overwrite the x-axis label.
+export function functionKey(name: string): string {
+  return `fn:${name}`;
+}
+
+// One row per snapshot with the metric for each named function, as metricValue gives it for that
+// function alone, so a gap in one function's history stays a gap.
+export function comparisonRows(snapshots: Snapshot[], names: string[], key: MetricKey): SeriesRow[] {
+  return snapshots.map(snapshot => {
+    const row: SeriesRow = { commit: snapshot.commit_sha.substring(0, 7) };
+    for (const name of names) row[functionKey(name)] = metricValue(snapshot, name, key);
+    return row;
+  });
+}

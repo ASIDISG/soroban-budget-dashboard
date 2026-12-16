@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Snapshot, SnapshotFunction } from './api';
-import { functionHistory, functionSummaries, metricValue, toChartPoints } from './metrics';
+import { comparisonRows, functionHistory, functionKey, functionSummaries, metricValue, toChartPoints } from './metrics';
 import type { FunctionRow, MetricKey } from './metrics';
 
 function fn(name: string, overrides: Partial<SnapshotFunction> = {}): SnapshotFunction {
@@ -157,5 +157,41 @@ describe('functionSummaries', () => {
   it('shows the repeated row when the name was never measured alone', () => {
     const [summary] = functionSummaries([snapshotAt('aaaaaaa111', [fn('mint'), fn('mint', { cpu_instructions: 900 })])]);
     expect(summary.latest).toMatchObject({ commit: 'aaaaaaa', present: false, repeated: true });
+  });
+});
+
+describe('comparisonRows', () => {
+  const snaps = [
+    snapshotAt('aaaaaaa111', [fn('mint', { cpu_instructions: 100 }), fn('burn', { cpu_instructions: 250 })]),
+    snapshotAt('bbbbbbb222', [fn('mint', { cpu_instructions: 120 })]),
+    snapshotAt('ccccccc333', [fn('mint', { read_entries: null }), fn('burn'), fn('burn')]),
+  ];
+
+  it('gives each function its own value per commit, as metricValue does for it alone', () => {
+    for (const key of ['cpu_instructions', 'read_entries'] as MetricKey[]) {
+      const rows = comparisonRows(snaps, ['mint', 'burn'], key);
+      expect(rows.map(r => r.commit)).toEqual(['aaaaaaa', 'bbbbbbb', 'ccccccc']);
+      rows.forEach((row, i) => {
+        expect(row[functionKey('mint')]).toBe(metricValue(snaps[i], 'mint', key));
+        expect(row[functionKey('burn')]).toBe(metricValue(snaps[i], 'burn', key));
+      });
+    }
+  });
+
+  it('leaves a gap, not 0, where a function is missing, repeated or unreported', () => {
+    const cpu = comparisonRows(snaps, ['mint', 'burn'], 'cpu_instructions');
+    expect(cpu[1][functionKey('burn')]).toBeNull();
+    expect(cpu[2][functionKey('burn')]).toBeNull();
+    expect(comparisonRows(snaps, ['mint'], 'read_entries')[2][functionKey('mint')]).toBeNull();
+  });
+
+  it('keeps a function called commit apart from the commit label', () => {
+    const [row] = comparisonRows([snapshotAt('aaaaaaa111', [fn('commit', { cpu_instructions: 5 })])], ['commit'], 'cpu_instructions');
+    expect(row.commit).toBe('aaaaaaa');
+    expect(row[functionKey('commit')]).toBe(5);
+  });
+
+  it('is empty for an empty history', () => {
+    expect(comparisonRows([], ['mint'], 'cpu_instructions')).toEqual([]);
   });
 });
