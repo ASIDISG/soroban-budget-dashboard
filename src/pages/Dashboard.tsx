@@ -8,6 +8,9 @@ import { FunctionHistoryTable, FunctionsTable } from '../components/FunctionTabl
 import TrendAlerts from '../components/TrendAlerts';
 import { capRuleApplies, findTrends } from '../trends';
 import type { MetricSeries } from '../components/MetricChart';
+import AxisModeSwitch from '../components/AxisModeSwitch';
+import { DEFAULT_AXIS_MODE, loadAxisModes, saveAxisModes } from '../axis';
+import type { AxisMode, AxisModes } from '../axis';
 import '../App.css';
 
 // Defined once so the charts' props stay identical between renders (see MetricChart).
@@ -20,6 +23,7 @@ const ENTRIES_SERIES: MetricSeries[] = [
   { key: 'read_entries', name: 'ALL_ENTRIES', color: '#00ff9d' },
   { key: 'write_entries', name: 'READ_WRITE_ENTRIES', color: '#ff0080', dashed: true },
 ];
+const CHART_IDS = ['cpu', 'bytes', 'entries'];
 
 function Dashboard() {
   const [history, setHistory] = useState<SnapshotHistory | null>(null);
@@ -31,6 +35,22 @@ function Dashboard() {
   // Bumped by the refresh button, so applying the same URL again reloads it.
   const [reloadCount, setReloadCount] = useState(0);
   const [fetchInfo, setFetchInfo] = useState<{ fetchedAt: Date; freshUntil: Date } | null>(null);
+  const [axisModes, setAxisModes] = useState<AxisModes>(loadAxisModes);
+  const modeOf = (chartId: string): AxisMode => axisModes[chartId] ?? DEFAULT_AXIS_MODE;
+  // Stable, so the memoized charts do not re-render for unrelated state (D15).
+  const changeAxisMode = useCallback((chartId: string, mode: AxisMode) => {
+    setAxisModes(current => {
+      const next = { ...current, [chartId]: mode };
+      saveAxisModes(next);
+      return next;
+    });
+  }, []);
+  const setAllAxisModes = useCallback((mode: AxisMode) => {
+    const next = Object.fromEntries(CHART_IDS.map(id => [id, mode]));
+    saveAxisModes(next);
+    setAxisModes(next);
+  }, []);
+  const sharedAxisMode = CHART_IDS.every(id => modeOf(id) === modeOf(CHART_IDS[0])) ? modeOf(CHART_IDS[0]) : null;
 
   // Loading starts true and the apply handler resets it, so the effect only reports the result.
   useEffect(() => {
@@ -290,23 +310,36 @@ function Dashboard() {
                 </div>
               </div>
               
+              <div className="flex flex-wrap items-center justify-end gap-3 px-6 pt-4 border-t border-[#00ff9d]/20">
+                <span className="text-xs text-[#00ff9d] font-bold uppercase tracking-widest">Vertical axis, all charts:</span>
+                <AxisModeSwitch label="Vertical axis for all charts" value={sharedAxisMode} onChange={setAllAxisModes} />
+              </div>
               <MetricChart
                 title="CPU instructions"
                 unit="instructions"
                 data={chartData}
                 series={CPU_SERIES}
+                chartId="cpu"
+                mode={modeOf('cpu')}
+                onModeChange={changeAxisMode}
               />
               <MetricChart
                 title="Ledger bytes"
                 unit="bytes"
                 data={chartData}
                 series={BYTES_SERIES}
+                chartId="bytes"
+                mode={modeOf('bytes')}
+                onModeChange={changeAxisMode}
               />
               <MetricChart
                 title="Footprint entries"
                 unit="entries"
                 data={chartData}
                 series={ENTRIES_SERIES}
+                chartId="entries"
+                mode={modeOf('entries')}
+                onModeChange={changeAxisMode}
               />
               {selectedFunction === 'all' ? (
                 <FunctionsTable summaries={summaries} onSelect={setSelectedFunction} />
