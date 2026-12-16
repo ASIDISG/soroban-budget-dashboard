@@ -133,3 +133,26 @@ export function functionSummaries(snapshots: Snapshot[]): FunctionSummary[] {
     return { name, latest, inLatestSnapshot: latestNames.has(name) };
   });
 }
+
+// Everything recorded for one snapshot, for the details panel: its metadata and each function's
+// row, with changes against the function's previous measurement as in functionHistory.
+export interface SnapshotDetail {
+  commit: string;
+  generatedAt: string;
+  network: string;
+  schemaVersion: string;
+  functions: { name: string; row: FunctionRow }[];
+}
+
+export function snapshotDetail(snapshots: Snapshot[], index: number): SnapshotDetail | null {
+  const snapshot = snapshots[index];
+  if (!snapshot) return null;
+  const names = [...new Set(snapshot.functions.map(f => f.name))];
+  return {
+    commit: snapshot.commit_sha,
+    generatedAt: snapshot.generated_at,
+    network: snapshot.network,
+    schemaVersion: snapshot.schema_version,
+    functions: names.map(name => ({ name, row: functionHistory(snapshots, name)[index] })),
+  };
+}

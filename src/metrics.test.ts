@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Snapshot, SnapshotFunction } from './api';
-import { functionHistory, functionSummaries, metricValue, toChartPoints } from './metrics';
+import { functionHistory, functionSummaries, metricValue, snapshotDetail, toChartPoints } from './metrics';
 import type { FunctionRow, MetricKey } from './metrics';
 
 function fn(name: string, overrides: Partial<SnapshotFunction> = {}): SnapshotFunction {
@@ -157,5 +157,32 @@ describe('functionSummaries', () => {
   it('shows the repeated row when the name was never measured alone', () => {
     const [summary] = functionSummaries([snapshotAt('aaaaaaa111', [fn('mint'), fn('mint', { cpu_instructions: 900 })])]);
     expect(summary.latest).toMatchObject({ commit: 'aaaaaaa', present: false, repeated: true });
+  });
+});
+
+describe('snapshotDetail', () => {
+  const history = [
+    snapshot([fn('mint', { cpu_instructions: 100 }), fn('burn')]),
+    snapshot([fn('mint', { cpu_instructions: 150 }), fn('burn'), fn('burn')]),
+  ];
+
+  it('gives the metadata and every function with its change since its previous measurement', () => {
+    const detail = snapshotDetail(history, 1);
+    expect(detail).toMatchObject({ commit: 'abcdef0123', network: 'testnet', schemaVersion: '2.0' });
+    expect(detail?.functions.map(f => f.name)).toEqual(['mint', 'burn']);
+    expect(detail?.functions[0].row.values.cpu_instructions).toBe(150);
+    expect(detail?.functions[0].row.changePct.cpu_instructions).toBe(50);
+    // A repeated name is listed once and counts as unmeasured.
+    expect(detail?.functions[1].row).toMatchObject({ present: false, repeated: true });
+  });
+
+  it('keeps missing metadata empty for the panel to show as not recorded', () => {
+    const detail = snapshotDetail([{ ...snapshot([]), commit_sha: '', network: '' }], 0);
+    expect(detail).toMatchObject({ commit: '', network: '', functions: [] });
+  });
+
+  it('is null outside the history', () => {
+    expect(snapshotDetail(history, 2)).toBeNull();
+    expect(snapshotDetail(history, -1)).toBeNull();
   });
 });
