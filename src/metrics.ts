@@ -133,3 +133,34 @@ export function functionSummaries(snapshots: Snapshot[]): FunctionSummary[] {
     return { name, latest, inLatestSnapshot: latestNames.has(name) };
   });
 }
+
+// Where a series' percentage change is measured from in the relative view.
+export type RelativeBase =
+  // The first known, non-zero value. shifted: it is not in the first point given.
+  | { status: 'ok'; commit: string; shifted: boolean }
+  // Known values, but every one is 0, so a change cannot be expressed as a percentage.
+  | { status: 'zero' }
+  // No known value at all.
+  | { status: 'unreported' };
+
+// Each metric as percent change since its first known, non-zero value in points. Points
+// before that value, and unknown values, stay null: an unknown value never becomes 0%.
+export function toRelativePoints(points: ChartPoint[]): { points: ChartPoint[]; bases: Record<MetricKey, RelativeBase> } {
+  const relative = points.map(point => ({ ...point }));
+  const bases = {} as Record<MetricKey, RelativeBase>;
+  for (const key of METRIC_KEYS) {
+    const index = points.findIndex(point => point[key] !== null && point[key] !== 0);
+    if (index === -1) {
+      bases[key] = { status: points.some(point => point[key] !== null) ? 'zero' : 'unreported' };
+      relative.forEach(point => { point[key] = null; });
+      continue;
+    }
+    const base = points[index][key] as number;
+    bases[key] = { status: 'ok', commit: points[index].commit, shifted: index > 0 };
+    relative.forEach((point, i) => {
+      const value = points[i][key];
+      point[key] = i < index || value === null ? null : ((value - base) / base) * 100;
+    });
+  }
+  return { points: relative, bases };
+}
