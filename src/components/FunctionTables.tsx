@@ -112,6 +112,47 @@ function FunctionsTableView({ summaries, onSelect }: FunctionsTableProps) {
   );
 }
 
+interface HistoryRowProps {
+  row: FunctionRow;
+  index: number;
+  highlighted: boolean;
+  pinned: boolean;
+  onOpen: (index: number) => void;
+}
+
+// Memoized, so moving the highlight re-renders only the row it leaves and the row it reaches.
+const HistoryRow = memo(function HistoryRow({ row, index, highlighted, pinned, onOpen }: HistoryRowProps) {
+  return (
+    <tr
+      aria-current={pinned ? 'true' : undefined}
+      className={`border-b border-[#00ff9d]/10 ${highlighted ? 'bg-[#00ff9d]/15 outline outline-1 outline-[#00ff9d]' : ''}`}
+    >
+      <th className={`${td} text-left`} scope="row">
+        <button
+          type="button"
+          onClick={() => onOpen(index)}
+          className="flex items-center gap-1 text-[#00ff9d] font-bold hover:underline"
+          aria-label={`Open details of commit ${formatCommit(row.commit)}`}
+        >
+          {formatCommit(row.commit)}
+          <ChevronRight className="w-3 h-3" />
+        </button>
+      </th>
+      <td className={`${td} text-[#00ff9d]/70`}>{row.generatedAt ? new Date(row.generatedAt).toLocaleString() : 'not recorded'}</td>
+      {row.present ? (
+        <>
+          {COLUMNS.map(c => <MetricCell key={c.key} row={row} metric={c.key} />)}
+          <td className={`${td} text-right text-[#00ff9d]/70`}>{formatCap(row.pctOfNetworkCap)}</td>
+        </>
+      ) : (
+        <td className={`${td} text-[#ff0080] uppercase`} colSpan={COLUMNS.length + 1}>
+          {row.repeated ? REPEATED_NOTE : 'Not in this snapshot'}
+        </td>
+      )}
+    </tr>
+  );
+});
+
 interface FunctionHistoryTableProps {
   name: string;
   rows: FunctionRow[];
@@ -154,34 +195,14 @@ function FunctionHistoryTableView({ name, rows, onBack, highlightedIndex, pinned
             {newestFirst.map((row, i) => {
               const index = rows.length - 1 - i;
               return (
-              <tr
-                key={`${row.commit}-${i}`}
-                aria-current={index === pinnedIndex ? 'true' : undefined}
-                className={`border-b border-[#00ff9d]/10 ${index === highlightedIndex ? 'bg-[#00ff9d]/15 outline outline-1 outline-[#00ff9d]' : ''}`}
-              >
-                <th className={`${td} text-left`} scope="row">
-                  <button
-                    type="button"
-                    onClick={() => onOpen(index)}
-                    className="flex items-center gap-1 text-[#00ff9d] font-bold hover:underline"
-                    aria-label={`Open details of commit ${formatCommit(row.commit)}`}
-                  >
-                    {formatCommit(row.commit)}
-                    <ChevronRight className="w-3 h-3" />
-                  </button>
-                </th>
-                <td className={`${td} text-[#00ff9d]/70`}>{row.generatedAt ? new Date(row.generatedAt).toLocaleString() : 'not recorded'}</td>
-                {row.present ? (
-                  <>
-                    {COLUMNS.map(c => <MetricCell key={c.key} row={row} metric={c.key} />)}
-                    <td className={`${td} text-right text-[#00ff9d]/70`}>{formatCap(row.pctOfNetworkCap)}</td>
-                  </>
-                ) : (
-                  <td className={`${td} text-[#ff0080] uppercase`} colSpan={COLUMNS.length + 1}>
-                    {row.repeated ? REPEATED_NOTE : 'Not in this snapshot'}
-                  </td>
-                )}
-              </tr>
+                <HistoryRow
+                  key={`${row.commit}-${i}`}
+                  row={row}
+                  index={index}
+                  highlighted={index === highlightedIndex}
+                  pinned={index === pinnedIndex}
+                  onOpen={onOpen}
+                />
               );
             })}
           </tbody>
