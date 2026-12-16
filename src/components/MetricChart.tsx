@@ -1,5 +1,6 @@
 import { memo } from 'react';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ReferenceLine } from 'recharts';
+import type { MouseHandlerDataParam } from 'recharts';
 import type { ChartPoint, MetricKey } from '../metrics';
 
 export interface MetricSeries {
@@ -15,11 +16,25 @@ interface MetricChartProps {
   unit: string;
   data: ChartPoint[];
   series: MetricSeries[];
+  // The commit chosen for comparison, as an index into data; marked until it is released.
+  pinnedIndex: number | null;
+  // The commit under the pointer, or null when the pointer leaves. Must be a stable function,
+  // so moving the pointer does not re-render the charts (see Dashboard).
+  onHover: (index: number | null) => void;
+  onPin: (index: number) => void;
+}
+
+// Charts with this id share their tooltip and cursor: pointing at a commit shows it in all of them.
+const SYNC_ID = 'budget-metrics';
+
+function pointIndex(state: MouseHandlerDataParam): number | null {
+  const index = Number(state.activeTooltipIndex);
+  return state.activeTooltipIndex == null || !Number.isInteger(index) ? null : index;
 }
 
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 
-function MetricChart({ title, unit, data, series }: MetricChartProps) {
+function MetricChart({ title, unit, data, series, pinnedIndex, onHover, onPin }: MetricChartProps) {
   const reported = data.some(point => series.some(s => point[s.key] !== null));
 
   return (
@@ -30,7 +45,18 @@ function MetricChart({ title, unit, data, series }: MetricChartProps) {
       {reported ? (
         <div className="h-[300px] w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={data} margin={{ top: 10, right: 30, left: 20, bottom: 10 }}>
+            <LineChart
+              data={data}
+              margin={{ top: 10, right: 30, left: 20, bottom: 10 }}
+              syncId={SYNC_ID}
+              onMouseMove={state => onHover(pointIndex(state))}
+              onMouseLeave={() => onHover(null)}
+              onClick={state => {
+                const index = pointIndex(state);
+                if (index !== null) onPin(index);
+              }}
+              style={{ cursor: 'pointer' }}
+            >
               <CartesianGrid strokeDasharray="2 2" stroke="rgba(0,255,157,0.1)" vertical={false} />
               <XAxis
                 dataKey="commit"
@@ -62,7 +88,14 @@ function MetricChart({ title, unit, data, series }: MetricChartProps) {
                 labelStyle={{ color: '#00ff9d', marginBottom: '8px', fontWeight: 'bold', fontSize: '12px' }}
                 formatter={(value) => `${Number(value).toLocaleString()} ${unit}`}
                 cursor={{ stroke: 'rgba(0,255,157,0.5)', strokeWidth: 1, strokeDasharray: '4 4' }}
+                // Each chart keeps its tooltip inside its own box, so the three never overlap or leave the screen.
+                allowEscapeViewBox={{ x: false, y: false }}
+                isAnimationActive={false}
               />
+              {pinnedIndex !== null && data[pinnedIndex] && (
+                // shortcut: positioned by commit label, so two snapshots with the same short SHA share a line; key by index if that shows up.
+                <ReferenceLine x={data[pinnedIndex].commit} stroke="#ffffff" strokeWidth={2} ifOverflow="hidden" />
+              )}
               {series.length > 1 && (
                 <Legend
                   wrapperStyle={{ paddingTop: '24px', fontFamily: 'monospace', fontSize: '12px' }}

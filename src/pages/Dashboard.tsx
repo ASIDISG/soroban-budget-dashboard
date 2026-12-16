@@ -1,10 +1,11 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
-import { Activity, CheckCircle2, AlertTriangle, Settings, RefreshCw, Zap, Server, Database, ChevronDown, Info, BookOpen, Clock, FlaskConical } from 'lucide-react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { Activity, CheckCircle2, AlertTriangle, Settings, RefreshCw, Zap, Server, Database, ChevronDown, Info, BookOpen, Clock, FlaskConical, ScanSearch } from 'lucide-react';
 import { fetchSnapshotHistory, githubFetchInfo, RateLimitError } from '../api';
 import type { SnapshotHistory } from '../api';
-import { functionHistory, functionSummaries, toChartPoints, uniqueFunction } from '../metrics';
+import { functionHistory, functionSummaries, snapshotDetail, toChartPoints, uniqueFunction } from '../metrics';
+import type { ChartPoint } from '../metrics';
 import MetricChart from '../components/MetricChart';
-import { FunctionHistoryTable, FunctionsTable } from '../components/FunctionTables';
+import { FunctionHistoryTable, FunctionsTable, SnapshotDetails } from '../components/FunctionTables';
 import TrendAlerts from '../components/TrendAlerts';
 import { capRuleApplies, findTrends } from '../trends';
 import type { MetricSeries } from '../components/MetricChart';
@@ -21,6 +22,16 @@ const ENTRIES_SERIES: MetricSeries[] = [
   { key: 'write_entries', name: 'READ_WRITE_ENTRIES', color: '#ff0080', dashed: true },
 ];
 
+const announced = new Intl.NumberFormat('en-US');
+
+// Read once to screen readers when a commit is chosen; unknown values are said as such, never as 0.
+function announcement(point: ChartPoint): string {
+  const say = (value: number | null) => (value === null ? 'not reported' : announced.format(value));
+  return `Commit ${point.commit || 'not recorded'} selected. CPU instructions ${say(point.cpu_instructions)}; `
+    + `read bytes ${say(point.read_bytes)}; write bytes ${say(point.write_bytes)}; `
+    + `all entries ${say(point.read_entries)}; read-write entries ${say(point.write_entries)}.`;
+}
+
 function Dashboard() {
   const [history, setHistory] = useState<SnapshotHistory | null>(null);
   const [loading, setLoading] = useState(true);
@@ -31,6 +42,12 @@ function Dashboard() {
   // Bumped by the refresh button, so applying the same URL again reloads it.
   const [reloadCount, setReloadCount] = useState(0);
   const [fetchInfo, setFetchInfo] = useState<{ fetchedAt: Date; freshUntil: Date } | null>(null);
+  // Snapshot indexes: the commit under the pointer on any chart, and the one chosen for comparison,
+  // which stays marked and opens its details until it is released.
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+  const [pinnedIndex, setPinnedIndex] = useState<number | null>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const chartsRef = useRef<HTMLDivElement>(null);
 
   // Loading starts true and the apply handler resets it, so the effect only reports the result.
   useEffect(() => {
@@ -57,7 +74,27 @@ function Dashboard() {
     setError(null);
     setDataSourceUrl(tempUrl);
     setReloadCount(count => count + 1);
+    setHoveredIndex(null);
+    setPinnedIndex(null);
   };
+
+  // Stable, so the charts' props do not change while the pointer moves.
+  const openSnapshot = useCallback((index: number) => {
+    setPinnedIndex(current => {
+      if (current === null && document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+        returnFocus.current = document.activeElement;
+      }
+      return index;
+    });
+  }, []);
+
+  const closeSnapshot = useCallback(() => {
+    setPinnedIndex(null);
+    const opener = returnFocus.current;
+    returnFocus.current = null;
+    if (opener?.isConnected) opener.focus();
+    else chartsRef.current?.focus();
+  }, []);
 
   const allFunctions = useMemo(() => {
     if (!history) return [];
@@ -79,6 +116,11 @@ function Dashboard() {
   );
 
   const showAllFunctions = useCallback(() => setSelectedFunction('all'), []);
+
+  const pinnedDetail = useMemo(
+    () => (history && pinnedIndex !== null ? snapshotDetail(history.snapshots, pinnedIndex) : null),
+    [history, pinnedIndex]
+  );
 
   const trends = useMemo(() => (history ? findTrends(history.snapshots) : []), [history]);
   const capRuleUsable = useMemo(() => (history ? capRuleApplies(history.snapshots) : false), [history]);
@@ -271,7 +313,14 @@ function Dashboard() {
                   </p>
                 </div>
                 
-                <div className="flex items-center gap-3 w-full sm:w-auto">
+                <div className="flex items-center gap-3 w-full sm:w-auto flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => openSnapshot(history.snapshots.length - 1)}
+                    className="glass-button px-3 py-2 flex items-center gap-2 text-xs whitespace-nowrap"
+                  >
+                    <ScanSearch className="w-4 h-4" /> Snapshot details
+                  </button>
                   <label htmlFor="function-select" className="text-xs text-[#00ff9d] font-bold uppercase tracking-widest">FILTER_VECTOR:</label>
                   <div className="relative w-full sm:w-64">
                     <select 
@@ -290,28 +339,61 @@ function Dashboard() {
                 </div>
               </div>
               
-              <MetricChart
-                title="CPU instructions"
-                unit="instructions"
-                data={chartData}
-                series={CPU_SERIES}
-              />
-              <MetricChart
-                title="Ledger bytes"
-                unit="bytes"
-                data={chartData}
-                series={BYTES_SERIES}
-              />
-              <MetricChart
-                title="Footprint entries"
-                unit="entries"
-                data={chartData}
-                series={ENTRIES_SERIES}
-              />
+              <div ref={chartsRef} tabIndex={-1} aria-label="Charts" className="outline-none">
+                <p className="px-6 pt-4 text-[10px] text-[#00ff9d]/50 uppercase">
+                  Point at a commit to see it on all three charts. Select it to keep it marked and open its details.
+                </p>
+                <MetricChart
+                  title="CPU instructions"
+                  unit="instructions"
+                  data={chartData}
+                  series={CPU_SERIES}
+                  pinnedIndex={pinnedIndex}
+                  onHover={setHoveredIndex}
+                  onPin={openSnapshot}
+                />
+                <MetricChart
+                  title="Ledger bytes"
+                  unit="bytes"
+                  data={chartData}
+                  series={BYTES_SERIES}
+                  pinnedIndex={pinnedIndex}
+                  onHover={setHoveredIndex}
+                  onPin={openSnapshot}
+                />
+                <MetricChart
+                  title="Footprint entries"
+                  unit="entries"
+                  data={chartData}
+                  series={ENTRIES_SERIES}
+                  pinnedIndex={pinnedIndex}
+                  onHover={setHoveredIndex}
+                  onPin={openSnapshot}
+                />
+              </div>
+              <p role="status" aria-label="Selected commit" className="sr-only">
+                {pinnedIndex !== null && chartData[pinnedIndex] ? announcement(chartData[pinnedIndex]) : ''}
+              </p>
+              {pinnedDetail && pinnedIndex !== null && (
+                <SnapshotDetails
+                  detail={pinnedDetail}
+                  index={pinnedIndex}
+                  count={history.snapshots.length}
+                  onMove={openSnapshot}
+                  onClose={closeSnapshot}
+                />
+              )}
               {selectedFunction === 'all' ? (
                 <FunctionsTable summaries={summaries} onSelect={setSelectedFunction} />
               ) : (
-                <FunctionHistoryTable name={selectedFunction} rows={selectedHistory} onBack={showAllFunctions} />
+                <FunctionHistoryTable
+                  name={selectedFunction}
+                  rows={selectedHistory}
+                  onBack={showAllFunctions}
+                  highlightedIndex={pinnedIndex ?? hoveredIndex}
+                  pinnedIndex={pinnedIndex}
+                  onOpen={openSnapshot}
+                />
               )}
             </div>
           </div>
