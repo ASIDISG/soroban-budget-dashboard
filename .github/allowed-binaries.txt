@@ -1,0 +1,3 @@
+.github/avatar.png
+public/favicon.png
+src/assets/hero.png
