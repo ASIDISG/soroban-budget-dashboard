@@ -142,3 +142,67 @@ export function functionSummaries(snapshots: Snapshot[]): FunctionSummary[] {
     return { name, latest, inLatestSnapshot: latestNames.has(name) };
   });
 }
+
+// Separators a project may use between a contract name and a function name. A snapshot
+// has no contract field, so grouping by the text before the first separator is only an
+// inference from the name and must stay a display choice.
+export type FunctionGroupSeparator = '_' | '.' | '/' | '::';
+
+export interface LargestFunctionChange {
+  functionName: string;
+  metric: MetricKey;
+  changePct: number;
+}
+
+export interface FunctionGroup {
+  name: string;
+  summaries: FunctionSummary[];
+  // The largest known percentage change in the group, by absolute value; null when no
+  // function in the group has a known change. Unknown changes never count as 0.
+  largestChange: LargestFunctionChange | null;
+}
+
+export interface GroupedFunctionSummaries {
+  groups: FunctionGroup[];
+  ungrouped: FunctionSummary[];
+}
+
+export function groupFunctionSummaries(
+  summaries: FunctionSummary[],
+  separator: FunctionGroupSeparator,
+): GroupedFunctionSummaries {
+  const byGroup = new Map<string, FunctionSummary[]>();
+  const ungrouped: FunctionSummary[] = [];
+
+  for (const summary of summaries) {
+    const index = summary.name.indexOf(separator);
+    if (index <= 0 || index + separator.length >= summary.name.length) {
+      ungrouped.push(summary);
+      continue;
+    }
+    const groupName = summary.name.slice(0, index);
+    const group = byGroup.get(groupName);
+    if (group) group.push(summary);
+    else byGroup.set(groupName, [summary]);
+  }
+
+  const byFunctionName = (a: FunctionSummary, b: FunctionSummary) => compareFunctionNames(a.name, b.name);
+  const groups = [...byGroup.entries()]
+    .sort(([a], [b]) => compareFunctionNames(a, b))
+    .map(([name, groupSummaries]) => {
+      const sorted = [...groupSummaries].sort(byFunctionName);
+      let largestChange: LargestFunctionChange | null = null;
+      for (const summary of sorted) {
+        for (const metric of METRIC_KEYS) {
+          const changePct = summary.latest.changePct[metric];
+          if (changePct === null) continue;
+          if (!largestChange || Math.abs(changePct) > Math.abs(largestChange.changePct)) {
+            largestChange = { functionName: summary.name, metric, changePct };
+          }
+        }
+      }
+      return { name, summaries: sorted, largestChange };
+    });
+
+  return { groups, ungrouped: [...ungrouped].sort(byFunctionName) };
+}

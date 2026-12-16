@@ -63,6 +63,7 @@ function snapshot(commit: string, functions: SnapshotFunction[]): Snapshot {
 describe('Dashboard App UI Component', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
   });
 
   it('shows loading state initially', () => {
@@ -327,6 +328,42 @@ describe('Dashboard App UI Component', () => {
       fireEvent.keyDown(picker, { key: 'Escape' });
       expect(picker).toHaveValue('alpha10');
       expect(screen.queryByRole('listbox', { name: 'Functions' })).not.toBeInTheDocument();
+    });
+  });
+
+  describe('grouping by contract', () => {
+    it('is off by default, groups foldably, and is remembered for the source', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: [
+          snapshot('aaaaaaa1', [fn('vault_deposit', 100), fn('vault_withdraw', 100), fn('token_mint', 100), fn('plain', 100)]),
+          snapshot('bbbbbbb2', [fn('vault_deposit', 150), fn('vault_withdraw', 80), fn('token_mint', 100), fn('plain', 100)]),
+        ],
+      });
+      const { unmount } = render(<App />);
+
+      const grouping = await screen.findByLabelText(/Group by contract/i);
+      expect(grouping).toHaveValue('');
+      expect(screen.queryByText(/Largest change:/)).not.toBeInTheDocument();
+
+      fireEvent.change(grouping, { target: { value: '_' } });
+
+      const table = screen.getByRole('region', { name: 'Functions' });
+      expect(within(table).getByText('vault')).toBeInTheDocument();
+      expect(within(table).getByText(/2 functions · Largest change: vault_deposit CPU instructions \+50%/)).toBeInTheDocument();
+      expect(within(table).getByText('token')).toBeInTheDocument();
+      expect(within(table).getByText(/1 function · Largest change: token_mint CPU instructions ±0%/)).toBeInTheDocument();
+      expect(within(table).getByText('Ungrouped functions')).toBeInTheDocument();
+      expect(within(table).getByRole('button', { name: 'Show history of plain' })).toBeInTheDocument();
+
+      const vaultGroup = within(table).getByText('vault').closest('details');
+      expect(vaultGroup).toHaveAttribute('open');
+      fireEvent.click(within(table).getByText('vault'));
+      expect(vaultGroup).not.toHaveAttribute('open');
+
+      unmount();
+      render(<App />);
+      expect(await screen.findByLabelText(/Group by contract/i)).toHaveValue('_');
+      expect(screen.getByText(/Largest change: vault_deposit CPU instructions \+50%/)).toBeInTheDocument();
     });
   });
 

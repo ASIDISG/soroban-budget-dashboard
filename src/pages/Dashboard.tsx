@@ -298,7 +298,7 @@ function Dashboard() {
                 series={ENTRIES_SERIES}
               />
               {selectedFunction === 'all' ? (
-                <FunctionsTable summaries={summaries} onSelect={setSelectedFunction} />
+                <FunctionsTable summaries={summaries} onSelect={setSelectedFunction} sourceKey={dataSourceUrl || 'sample-data'} />
               ) : (
                 <FunctionHistoryTable name={selectedFunction} rows={selectedHistory} onBack={showAllFunctions} />
               )}
