@@ -5,6 +5,7 @@ import type { SnapshotHistory } from '../api';
 import { comparisonRows, functionHistory, functionKey, functionSummaries, MAX_COMPARED, toChartPoints, uniqueFunction } from '../metrics';
 import type { MetricKey } from '../metrics';
 import MetricChart from '../components/MetricChart';
+import StackedChart from '../components/StackedChart';
 import { FunctionHistoryTable, FunctionsTable } from '../components/FunctionTables';
 import TrendAlerts from '../components/TrendAlerts';
 import { capRuleApplies, findTrends } from '../trends';
@@ -22,7 +23,7 @@ const ENTRIES_SERIES: MetricSeries[] = [
   { key: 'write_entries', name: 'READ_WRITE_ENTRIES', color: '#ff0080', dash: '6 4' },
 ];
 
-// Comparing functions gives each metric its own chart, with one line per function.
+// Comparing functions, or splitting the total by function, gives each metric its own chart.
 const COMPARE_METRICS: { key: MetricKey; title: string; unit: string }[] = [
   { key: 'cpu_instructions', title: 'CPU instructions', unit: 'instructions' },
   { key: 'read_bytes', title: 'Read bytes', unit: 'bytes' },
@@ -41,6 +42,8 @@ function Dashboard() {
   // No names: all functions (the sum). One name: that function. Several: compared side by side.
   const [selection, setSelection] = useState<string[]>([]);
   const selectedFunction = selection.length === 0 ? 'all' : selection.length === 1 ? selection[0] : null;
+  // With all functions selected: the total as one line, or stacked by function.
+  const [byFunction, setByFunction] = useState(false);
   const [dataSourceUrl, setDataSourceUrl] = useState<string>('');
   const [tempUrl, setTempUrl] = useState<string>('');
   // Bumped by the refresh button, so applying the same URL again reloads it.
@@ -341,8 +344,23 @@ function Dashboard() {
                 </fieldset>
               )}
 
+              {selectedFunction === 'all' && (
+                <div className="px-6 py-4 border-b border-[#00ff9d]/20 flex flex-wrap items-center gap-3 text-xs">
+                  <span className="text-[#00ff9d] font-bold uppercase tracking-widest">VIEW:</span>
+                  <button type="button" aria-pressed={!byFunction} onClick={() => setByFunction(false)} className={`glass-button px-3 py-1 ${byFunction ? 'opacity-60' : ''}`}>Total</button>
+                  <button type="button" aria-pressed={byFunction} onClick={() => setByFunction(true)} className={`glass-button px-3 py-1 ${byFunction ? '' : 'opacity-60'}`}>By function</button>
+                  {byFunction && (
+                    <p role="note" aria-label="Stacked total" className="w-full text-[10px] text-[#00ff9d]/60 uppercase">
+                      Each bar adds up separate calls, one per function. It is not the cost of one transaction. A commit with any unknown value has no bar.
+                    </p>
+                  )}
+                </div>
+              )}
+
               {selectedFunction === null ? (
                 comparison.map(c => <MetricChart key={c.key} title={c.title} unit={c.unit} data={c.data} series={c.series} />)
+              ) : selectedFunction === 'all' && byFunction && history ? (
+                COMPARE_METRICS.map(m => <StackedChart key={m.key} title={m.title} unit={m.unit} metric={m.key} snapshots={history.snapshots} />)
               ) : (
                 <>
                   <MetricChart

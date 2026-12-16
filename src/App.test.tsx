@@ -358,6 +358,65 @@ describe('Dashboard App UI Component', () => {
     });
   });
 
+  describe('stacked by function', () => {
+    const names = ['swap', 'deposit', 'withdraw', 'mint', 'burn', 'claim', 'init'];
+    const history: SnapshotHistory = {
+      snapshots: [snapshot('aaaaaaa1', names.map((name, i) => fn(name, 1000 - 100 * i)))],
+    };
+
+    it('shows a stacked chart per metric with all functions, and says what the total is', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      expect(screen.getByRole('button', { name: 'Total' })).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.queryByRole('note', { name: 'Stacked total' })).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'By function' }));
+
+      expect(screen.getByRole('button', { name: 'By function' })).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByRole('note', { name: 'Stacked total' })).toHaveTextContent('It is not the cost of one transaction.');
+      for (const title of ['CPU instructions', 'Read bytes', 'Write bytes', 'All footprint entries', 'Read-write footprint entries']) {
+        expect(screen.getByRole('region', { name: `${title} by function` })).toBeInTheDocument();
+      }
+      expect(screen.queryByRole('region', { name: 'Ledger bytes' })).not.toBeInTheDocument();
+      expect(screen.getByRole('region', { name: 'Functions' })).toBeInTheDocument();
+      // fn() builds schema 1.0 functions, which have no entry counts.
+      expect(screen.getByRole('region', { name: 'All footprint entries by function' })).toHaveTextContent('Not reported in these snapshots.');
+    });
+
+    it('lists the functions grouped as other and opens the group', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      fireEvent.click(screen.getByRole('button', { name: 'By function' }));
+
+      const cpu = screen.getByRole('region', { name: 'CPU instructions by function' });
+      expect(cpu).toHaveTextContent('Other: claim, init.');
+      const toggle = within(cpu).getByRole('button', { name: 'Show each one' });
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+      fireEvent.click(toggle);
+      expect(cpu).toHaveTextContent('Shown one by one: claim, init.');
+      expect(within(cpu).getByRole('button', { name: 'Group as other' })).toHaveAttribute('aria-expanded', 'true');
+    });
+
+    it('is only offered with all functions selected, and Total goes back to the sum', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      fireEvent.click(screen.getByRole('button', { name: 'By function' }));
+
+      fireEvent.change(screen.getByLabelText(/FILTER_VECTOR/i), { target: { value: 'mint' } });
+      expect(screen.queryByRole('button', { name: 'By function' })).not.toBeInTheDocument();
+      expect(screen.getByRole('region', { name: 'Ledger bytes' })).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText(/FILTER_VECTOR/i), { target: { value: 'all' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Total' }));
+      expect(screen.getByRole('region', { name: 'Ledger bytes' })).toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: 'CPU instructions by function' })).not.toBeInTheDocument();
+    });
+  });
+
   describe('per-function drill-down', () => {
     const history: SnapshotHistory = {
       snapshots: [
