@@ -115,11 +115,12 @@ describe('Dashboard App UI Component', () => {
     expect(screen.getByText('Clear')).toBeInTheDocument();
     expect(screen.getByText('SYS.LATEST_COMMIT').parentElement?.parentElement).toHaveTextContent('abc1234');
 
-    const select = screen.getByLabelText(/FILTER_VECTOR/i);
-    expect(select).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: /ALL_VECTORS \(AGGREGATE\)/ })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: /mint/ })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: /burn/ })).toBeInTheDocument();
+    const picker = screen.getByRole('combobox', { name: /Function/i });
+    expect(picker).toHaveValue('All functions (aggregate)');
+    fireEvent.focus(picker);
+    expect(screen.getByRole('option', { name: 'All functions (aggregate)' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'mint' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'burn' })).toBeInTheDocument();
 
     expect(screen.getByText('Active')).toBeInTheDocument();
   });
@@ -282,6 +283,53 @@ describe('Dashboard App UI Component', () => {
     });
   });
 
+  describe('function picker', () => {
+    it('searches, sorts exact names, groups older functions and supports the keyboard', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: [
+          snapshot('aaaaaaa1', [fn('oldFn', 70)]),
+          snapshot('bbbbbbb2', [fn('Zeta', 100), fn('alpha10', 100), fn('Mint', 100), fn('alpha2', 100), fn('mint', 100)]),
+        ],
+      });
+      render(<App />);
+
+      const picker = await screen.findByRole('combobox', { name: /Function/i });
+      fireEvent.focus(picker);
+
+      const listbox = screen.getByRole('listbox', { name: 'Functions' });
+      expect(within(listbox).getAllByRole('option').map(option => option.textContent)).toEqual([
+        'All functions (aggregate)',
+        'alpha2',
+        'alpha10',
+        'Mint',
+        'mint',
+        'Zeta',
+        'oldFn',
+      ]);
+      expect(within(listbox).getByRole('group', { name: 'In latest snapshot' })).toBeInTheDocument();
+      expect(within(listbox).getByRole('group', { name: 'Not in latest snapshot' })).toBeInTheDocument();
+
+      fireEvent.change(picker, { target: { value: 'ALP' } });
+      expect(within(screen.getByRole('listbox', { name: 'Functions' })).getAllByRole('option').map(option => option.textContent)).toEqual([
+        'alpha2',
+        'alpha10',
+      ]);
+      fireEvent.keyDown(picker, { key: 'ArrowDown' });
+      fireEvent.keyDown(picker, { key: 'Enter' });
+
+      expect(screen.getByRole('region', { name: 'History of alpha10' })).toBeInTheDocument();
+      expect(picker).toHaveValue('alpha10');
+      expect(screen.queryByRole('listbox', { name: 'Functions' })).not.toBeInTheDocument();
+
+      fireEvent.focus(picker);
+      fireEvent.change(picker, { target: { value: 'zzz' } });
+      expect(screen.getByRole('option', { name: 'No functions match your search.' })).toBeInTheDocument();
+      fireEvent.keyDown(picker, { key: 'Escape' });
+      expect(picker).toHaveValue('alpha10');
+      expect(screen.queryByRole('listbox', { name: 'Functions' })).not.toBeInTheDocument();
+    });
+  });
+
   describe('per-function drill-down', () => {
     const history: SnapshotHistory = {
       snapshots: [
@@ -316,19 +364,22 @@ describe('Dashboard App UI Component', () => {
       expect(rows.map(r => within(r).getByRole('rowheader').textContent)).toEqual(['bbbbbbb', 'aaaaaaa']);
       expect(rows[0]).toHaveTextContent('Not in this snapshot');
       expect(rows[1]).toHaveTextContent('70');
-      expect(screen.getByLabelText(/FILTER_VECTOR/i)).toHaveValue('old');
+      expect(screen.getByRole('combobox', { name: /Function/i })).toHaveValue('old');
       expect(screen.queryByRole('region', { name: 'Functions' })).not.toBeInTheDocument();
 
       fireEvent.click(screen.getByRole('button', { name: 'All functions' }));
       expect(screen.getByRole('region', { name: 'Functions' })).toBeInTheDocument();
-      expect(screen.getByLabelText(/FILTER_VECTOR/i)).toHaveValue('all');
+      expect(screen.getByRole('combobox', { name: /Function/i })).toHaveValue('All functions (aggregate)');
     });
 
     it('shows the history when a function is picked in the filter', async () => {
       fetchHistory.mockResolvedValue(history);
       render(<App />);
 
-      fireEvent.change(await screen.findByLabelText(/FILTER_VECTOR/i), { target: { value: 'mint' } });
+      const picker = await screen.findByRole('combobox', { name: /Function/i });
+      fireEvent.focus(picker);
+      fireEvent.change(picker, { target: { value: 'min' } });
+      fireEvent.keyDown(picker, { key: 'Enter' });
 
       const rows = within(screen.getByRole('region', { name: 'History of mint' })).getAllByRole('row').slice(1);
       expect(rows[0]).toHaveTextContent('150+50%');

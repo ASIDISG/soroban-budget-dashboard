@@ -6,6 +6,15 @@ export const METRIC_KEYS: MetricKey[] = ['cpu_instructions', 'read_bytes', 'writ
 
 export type ChartPoint = { commit: string } & Record<MetricKey, number | null>;
 
+// Sensible ordering for case-sensitive function names: alphabetical and numeric-aware
+// (fn2 before fn10), ignoring case first and using the exact spelling to break ties,
+// so names that differ only by case stay distinct and in a stable order.
+export function compareFunctionNames(a: string, b: string): number {
+  const folded = a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+  if (folded !== 0) return folded;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function valueOf(fn: SnapshotFunction, key: MetricKey): number | null {
   const value = fn[key];
   return typeof value === 'number' ? value : null;

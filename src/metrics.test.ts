@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Snapshot, SnapshotFunction } from './api';
-import { functionHistory, functionSummaries, metricValue, toChartPoints } from './metrics';
+import { compareFunctionNames, functionHistory, functionSummaries, metricValue, toChartPoints } from './metrics';
 import type { FunctionRow, MetricKey } from './metrics';
 
 function fn(name: string, overrides: Partial<SnapshotFunction> = {}): SnapshotFunction {
@@ -27,6 +27,18 @@ function snapshot(functions: SnapshotFunction[]): Snapshot {
     functions,
   };
 }
+
+describe('compareFunctionNames', () => {
+  it('sorts numerically and keeps case-only differences distinct', () => {
+    expect(['vault10', 'mint', 'Vault2', 'Mint', 'vault1'].sort(compareFunctionNames)).toEqual([
+      'Mint',
+      'mint',
+      'vault1',
+      'Vault2',
+      'vault10',
+    ]);
+  });
+});
 
 describe('metricValue', () => {
   const cases: { name: string; snap: Snapshot; selected: string; key: MetricKey; want: number | null }[] = [
