@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Snapshot, SnapshotFunction } from './api';
-import { functionHistory, functionSummaries, hasCpuRegression, metricValue, toChartPoints } from './metrics';
+import { detectRegressions, functionHistory, functionSummaries, metricValue, summarizeNetworks, toChartPoints } from './metrics';
 import type { FunctionRow, MetricKey } from './metrics';
 
 function fn(name: string, overrides: Partial<SnapshotFunction> = {}): SnapshotFunction {
@@ -126,23 +126,50 @@ describe('functionHistory', () => {
   });
 });
 
-describe('hasCpuRegression', () => {
+describe('detectRegressions', () => {
   const cpu = (value: number, name = 'mint') => fn(name, { cpu_instructions: value });
 
-  const cases: { name: string; snapshots: SnapshotFunction[][]; want: boolean }[] = [
-    { name: 'no snapshots', snapshots: [], want: false },
-    { name: 'one snapshot', snapshots: [[cpu(100)]], want: false },
-    { name: 'a rise above 10%', snapshots: [[cpu(100)], [cpu(111)]], want: true },
-    { name: 'a rise of exactly 10%', snapshots: [[cpu(100)], [cpu(110)]], want: false },
-    { name: 'a fall', snapshots: [[cpu(100)], [cpu(50)]], want: false },
-    { name: 'a rise in only one of two functions', snapshots: [[cpu(100), cpu(100, 'burn')], [cpu(100), cpu(200, 'burn')]], want: true },
-    { name: 'a rise before the last two snapshots', snapshots: [[cpu(100)], [cpu(200)], [cpu(200)]], want: false },
-    { name: 'a new function', snapshots: [[cpu(100)], [cpu(100), cpu(900, 'burn')]], want: false },
-    { name: 'a name repeated in the latest snapshot', snapshots: [[cpu(100)], [cpu(100), cpu(900)]], want: false },
-    { name: 'a name repeated in the previous snapshot', snapshots: [[cpu(100), cpu(100)], [cpu(900)]], want: false },
+  const cases: { name: string; snapshots: SnapshotFunction[][]; want: { hasRegression: boolean; affectedFunctions: number; affectedMetrics: MetricKey[]; comparable: boolean } }[] = [
+    { name: 'no snapshots', snapshots: [], want: { hasRegression: false, affectedFunctions: 0, affectedMetrics: [], comparable: false } },
+    { name: 'one snapshot', snapshots: [[cpu(100)]], want: { hasRegression: false, affectedFunctions: 0, affectedMetrics: [], comparable: false } },
+    { name: 'a CPU rise above 10%', snapshots: [[cpu(100)], [cpu(111)]], want: { hasRegression: true, affectedFunctions: 1, affectedMetrics: ['cpu_instructions'], comparable: true } },
+    { name: 'a rise of exactly 10%', snapshots: [[cpu(100)], [cpu(110)]], want: { hasRegression: false, affectedFunctions: 0, affectedMetrics: [], comparable: true } },
+    { name: 'a fall', snapshots: [[cpu(100)], [cpu(50)]], want: { hasRegression: false, affectedFunctions: 0, affectedMetrics: [], comparable: true } },
+    { name: 'a write_bytes rise above 10%', snapshots: [[fn('mint', { write_bytes: 100 })], [fn('mint', { write_bytes: 300 })]], want: { hasRegression: true, affectedFunctions: 1, affectedMetrics: ['write_bytes'], comparable: true } },
+    { name: 'a read_bytes rise above 10%', snapshots: [[fn('mint', { read_bytes: 100 })], [fn('mint', { read_bytes: 115 })]], want: { hasRegression: true, affectedFunctions: 1, affectedMetrics: ['read_bytes'], comparable: true } },
+    { name: 'a read_entries rise above 10%', snapshots: [[fn('mint', { read_entries: 10 })], [fn('mint', { read_entries: 12 })]], want: { hasRegression: true, affectedFunctions: 1, affectedMetrics: ['read_entries'], comparable: true } },
+    { name: 'a write_entries rise from zero', snapshots: [[fn('mint', { write_entries: 0 })], [fn('mint', { write_entries: 1 })]], want: { hasRegression: true, affectedFunctions: 1, affectedMetrics: ['write_entries'], comparable: true } },
+    { name: 'zero staying zero is not a regression', snapshots: [[fn('mint', { write_bytes: 0 })], [fn('mint', { write_bytes: 0 })]], want: { hasRegression: false, affectedFunctions: 0, affectedMetrics: [], comparable: true } },
+    { name: 'unknown entry counts are never a regression', snapshots: [[fn('mint', { read_entries: undefined, write_entries: null })], [fn('mint', { read_entries: 5, write_entries: 5 })]], want: { hasRegression: false, affectedFunctions: 0, affectedMetrics: [], comparable: true } },
+    {
+      name: 'counts distinct affected functions and lists all affected metrics',
+      snapshots: [
+        [fn('mint', { cpu_instructions: 100, write_bytes: 100 }), fn('burn', { read_bytes: 100 })],
+        [fn('mint', { cpu_instructions: 200, write_bytes: 200 }), fn('burn', { read_bytes: 200 })],
+      ],
+      want: { hasRegression: true, affectedFunctions: 2, affectedMetrics: ['cpu_instructions', 'read_bytes', 'write_bytes'], comparable: true },
+    },
+    { name: 'a rise before the last two snapshots', snapshots: [[cpu(100)], [cpu(200)], [cpu(200)]], want: { hasRegression: false, affectedFunctions: 0, affectedMetrics: [], comparable: true } },
+    { name: 'a new function', snapshots: [[cpu(100)], [cpu(100), cpu(900, 'burn')]], want: { hasRegression: false, affectedFunctions: 0, affectedMetrics: [], comparable: true } },
+    { name: 'a name repeated in the latest snapshot', snapshots: [[cpu(100)], [cpu(100), cpu(900)]], want: { hasRegression: false, affectedFunctions: 0, affectedMetrics: [], comparable: true } },
+    { name: 'a name repeated in the previous snapshot', snapshots: [[cpu(100), cpu(100)], [cpu(900)]], want: { hasRegression: false, affectedFunctions: 0, affectedMetrics: [], comparable: true } },
   ];
-  it.each(cases)('$name → $want', ({ snapshots, want }) => {
-    expect(hasCpuRegression(snapshots.map(functions => snapshot(functions)))).toBe(want);
+  it.each(cases)('$name', ({ snapshots, want }) => {
+    expect(detectRegressions(snapshots.map(functions => snapshot(functions)))).toEqual(want);
+  });
+});
+
+describe('summarizeNetworks', () => {
+  it('groups snapshots by network with counts and latest timestamps', () => {
+    const snaps: Snapshot[] = [
+      { ...snapshot([fn('mint')]), network: 'testnet', generated_at: '2026-08-01T10:00:00Z' },
+      { ...snapshot([fn('mint')]), network: 'mainnet', generated_at: '2026-08-02T10:00:00Z' },
+      { ...snapshot([fn('mint')]), network: 'testnet', generated_at: '2026-08-03T10:00:00Z' },
+    ];
+    expect(summarizeNetworks(snaps)).toEqual([
+      { network: 'testnet', count: 2, lastGeneratedAt: '2026-08-03T10:00:00Z' },
+      { network: 'mainnet', count: 1, lastGeneratedAt: '2026-08-02T10:00:00Z' },
+    ]);
   });
 });
 

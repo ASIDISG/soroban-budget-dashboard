@@ -1,14 +1,19 @@
 import { Activity, AlertTriangle, CheckCircle2, Database, Server } from 'lucide-react';
 import type { Snapshot } from '../api';
+import { METRIC_LABELS } from '../metrics';
+import type { RegressionSummary } from '../metrics';
 
 interface StatusCardsProps {
   latestSnapshot: Snapshot;
-  hasRegression: boolean;
+  regression: RegressionSummary;
   functionCount: number;
 }
 
-function StatusCards({ latestSnapshot, hasRegression, functionCount }: StatusCardsProps) {
-  const regressionStatus = hasRegression ? 'Regression Detected' : 'Clear';
+function StatusCards({ latestSnapshot, regression, functionCount }: StatusCardsProps) {
+  const regressionStatus = regression.hasRegression ? 'Regression Detected' : 'Clear';
+  const affectedLabel = regression.hasRegression
+    ? `${regression.affectedFunctions} ${regression.affectedFunctions === 1 ? 'function' : 'functions'}: ${regression.affectedMetrics.map(m => METRIC_LABELS[m]).join(', ')}`
+    : null;
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
@@ -31,8 +36,14 @@ function StatusCards({ latestSnapshot, hasRegression, functionCount }: StatusCar
           <p className={`text-xl font-bold tracking-widest uppercase mb-1 ${regressionStatus === 'Clear' ? 'text-[#00ff9d]' : 'text-[#ff0080] animate-pulse'}`}>
             {regressionStatus}
           </p>
+          {affectedLabel && (
+            <p className="text-xs text-[#ff0080] mt-1">{affectedLabel}</p>
+          )}
+          {!regression.comparable && (
+            <p className="text-[10px] text-[#00ff9d]/70 uppercase mt-1">Needs 2 snapshots to compare.</p>
+          )}
           <p className={`text-[10px] uppercase mt-1 ${regressionStatus === 'Clear' ? 'text-[#00ff9d]/50' : 'text-[#ff0080]/60'}`}>
-            Monitors resource usage spikes {'>'}10%.
+            Monitors all 5 metrics for {'>'}10% rises or any rise from 0.
           </p>
         </div>
         <div className="relative z-10">

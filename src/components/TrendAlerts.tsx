@@ -2,15 +2,7 @@ import { memo } from 'react';
 import { TrendingUp, CheckCircle2 } from 'lucide-react';
 import { CAP_HORIZON_COMMITS, CAP_WARNING_PCT, CAP_WINDOW, CREEP_RISES, CREEP_TOTAL_PCT } from '../trends';
 import type { CapTrend, CreepTrend, Trend } from '../trends';
-import type { MetricKey } from '../metrics';
-
-const METRIC_LABELS: Record<MetricKey, string> = {
-  cpu_instructions: 'CPU instructions',
-  read_bytes: 'Read bytes',
-  write_bytes: 'Write bytes',
-  read_entries: 'All entries',
-  write_entries: 'Read-write entries',
-};
+import { METRIC_LABELS } from '../metrics';
 
 const integer = new Intl.NumberFormat('en-US');
 const oneDecimal = (n: number) => String(Math.round(n * 10) / 10);
@@ -47,12 +39,13 @@ function CreepLine({ trend }: { trend: CreepTrend }) {
 interface TrendAlertsProps {
   trends: Trend[];
   capRuleApplies: boolean;
+  hasEnoughSnapshots?: boolean;
   onSelect: (name: string) => void;
 }
 
 // Functions trending toward a network cap or creeping up over several commits, which the
 // single-commit regression card cannot see.
-function TrendAlerts({ trends, capRuleApplies, onSelect }: TrendAlertsProps) {
+function TrendAlerts({ trends, capRuleApplies, hasEnoughSnapshots = true, onSelect }: TrendAlertsProps) {
   const flagged = trends.length > 0;
   return (
     <section
@@ -84,6 +77,7 @@ function TrendAlerts({ trends, capRuleApplies, onSelect }: TrendAlertsProps) {
       )}
       <p className="text-[10px] text-[#00ff9d]/50 uppercase mt-4 leading-relaxed">
         Rules: a line through the share of network cap over the last {CAP_WINDOW} measurements, alerting when it reaches {CAP_WARNING_PCT}% within {CAP_HORIZON_COMMITS} commits; creep is a metric that rose in each of the last {CREEP_RISES} measurements and by {CREEP_TOTAL_PCT}% or more in total.
+        {!hasEnoughSnapshots && ' Trend detection needs at least 2 snapshots.'}
         {!capRuleApplies && ` The cap rule needs ${CAP_WINDOW} measurements with a network-cap figure, which no function has here.`}
       </p>
     </section>

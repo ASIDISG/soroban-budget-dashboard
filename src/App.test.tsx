@@ -199,6 +199,36 @@ describe('Dashboard App UI Component', () => {
     expect(await screen.findByText(status)).toBeInTheDocument();
   });
 
+  it('flags non-CPU regressions such as write_bytes tripling and lists affected functions and metrics', async () => {
+    const history: SnapshotHistory = {
+      snapshots: [
+        snapshot('aaaaaaa', [{ ...fn('mint', 100), write_bytes: 100 }]),
+        snapshot('bbbbbbb', [{ ...fn('mint', 100), write_bytes: 300 }]),
+      ],
+    };
+    fetchHistory.mockResolvedValue(history);
+
+    render(<App />);
+
+    expect(await screen.findByText('Regression Detected')).toBeInTheDocument();
+    expect(screen.getByText('1 function: Write bytes')).toBeInTheDocument();
+  });
+
+  it('flags a rise from zero on any metric', async () => {
+    const history: SnapshotHistory = {
+      snapshots: [
+        snapshot('aaaaaaa', [{ ...fn('mint', 100), write_bytes: 0 }]),
+        snapshot('bbbbbbb', [{ ...fn('mint', 100), write_bytes: 50 }]),
+      ],
+    };
+    fetchHistory.mockResolvedValue(history);
+
+    render(<App />);
+
+    expect(await screen.findByText('Regression Detected')).toBeInTheDocument();
+    expect(screen.getByText('1 function: Write bytes')).toBeInTheDocument();
+  });
+
   describe('refresh and fetch time', () => {
     function applyUrl(url: string) {
       fireEvent.change(screen.getByPlaceholderText('DATASOURCE_URL'), { target: { value: url } });
@@ -342,6 +372,77 @@ describe('Dashboard App UI Component', () => {
 
       const row = within(await screen.findByRole('region', { name: 'Functions' })).getAllByRole('row')[1];
       expect(row).toHaveTextContent('mintnot recorded');
+    });
+  });
+
+  describe('network filter', () => {
+    const mixedHistory: SnapshotHistory = {
+      snapshots: [
+        { ...snapshot('t111111', [fn('mint', 100)]), network: 'testnet', generated_at: '2026-08-01T12:00:00Z' },
+        { ...snapshot('t222222', [fn('mint', 110), fn('onlyTestnet', 50)]), network: 'testnet', generated_at: '2026-08-02T12:00:00Z' },
+        { ...snapshot('m111111', [fn('mint', 200), fn('onlyMainnet', 300)]), network: 'mainnet', generated_at: '2026-08-03T12:00:00Z' },
+      ],
+    };
+
+    it('hides the network filter when only one network is present', async () => {
+      fetchHistory.mockResolvedValue({ snapshots: [snapshot('abc1234', [fn('mint', 100)])] });
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      expect(screen.queryByLabelText(/^NETWORK:/i)).not.toBeInTheDocument();
+    });
+
+    it('selects the newest network first, states omitted snapshots, and explains single-snapshot networks', async () => {
+      fetchHistory.mockResolvedValue(mixedHistory);
+      render(<App />);
+
+      const networkSelect = await screen.findByLabelText(/^NETWORK:/i);
+      expect(networkSelect).toHaveValue('mainnet');
+      expect(screen.getByText(/2 snapshots on other networks hidden/i)).toBeInTheDocument();
+      expect(screen.getByText('Needs 2 snapshots to compare.')).toBeInTheDocument();
+      expect(screen.getByText('SYS.LATEST_COMMIT').parentElement?.parentElement).toHaveTextContent('m111111');
+      expect(screen.getByRole('option', { name: /testnet \(2 snapshots, last/i })).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /mainnet \(1 snapshot, last/i })).toBeInTheDocument();
+
+      fireEvent.change(networkSelect, { target: { value: 'testnet' } });
+      expect(networkSelect).toHaveValue('testnet');
+      expect(screen.getByText(/1 snapshot on other networks hidden/i)).toBeInTheDocument();
+      expect(screen.getByText('SYS.LATEST_COMMIT').parentElement?.parentElement).toHaveTextContent('t222222');
+      expect(screen.queryByText('Needs 2 snapshots to compare.')).not.toBeInTheDocument();
+    });
+
+    it('handles a selected function that does not exist on the chosen network', async () => {
+      fetchHistory.mockResolvedValue(mixedHistory);
+      render(<App />);
+
+      const networkSelect = await screen.findByLabelText(/^NETWORK:/i);
+      fireEvent.change(networkSelect, { target: { value: 'testnet' } });
+      fireEvent.change(screen.getByLabelText(/FILTER_VECTOR/i), { target: { value: 'onlyTestnet' } });
+      expect(screen.getByRole('region', { name: 'History of onlyTestnet' })).toBeInTheDocument();
+
+      fireEvent.change(networkSelect, { target: { value: 'mainnet' } });
+      expect(screen.getByText(/Function "onlyTestnet" is not present on mainnet; showing all functions\./i)).toBeInTheDocument();
+      expect(screen.getByLabelText(/FILTER_VECTOR/i)).toHaveValue('all');
+      expect(screen.getByRole('region', { name: 'Functions' })).toBeInTheDocument();
+    });
+
+    it('keeps the selected network on reload and resets it when opening a new source', async () => {
+      fetchHistory.mockResolvedValue(mixedHistory);
+      render(<App />);
+
+      const networkSelect = await screen.findByLabelText(/^NETWORK:/i);
+      fireEvent.change(networkSelect, { target: { value: 'testnet' } });
+      expect(networkSelect).toHaveValue('testnet');
+
+      // Reloading the same source keeps testnet selected.
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh Data' }));
+      await screen.findByText('RESOURCE_TELEMETRY');
+      expect(screen.getByLabelText(/^NETWORK:/i)).toHaveValue('testnet');
+
+      // Opening a new source resets to the newest snapshot's network (mainnet).
+      fireEvent.change(screen.getByPlaceholderText('DATASOURCE_URL'), { target: { value: 'https://example.test/other.json' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh Data' }));
+      await screen.findByText('RESOURCE_TELEMETRY');
+      expect(screen.getByLabelText(/^NETWORK:/i)).toHaveValue('mainnet');
     });
   });
 });

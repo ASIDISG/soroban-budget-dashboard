@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback } from 'react';
 import { Zap, ChevronDown, Clock, FlaskConical } from 'lucide-react';
 import type { SnapshotHistory } from '../api';
-import { functionHistory, functionSummaries, hasCpuRegression, toChartPoints } from '../metrics';
+import { detectRegressions, functionHistory, functionSummaries, snapshotNetwork, summarizeNetworks, toChartPoints } from '../metrics';
 import Header from '../components/Header';
 import MetricChart from '../components/MetricChart';
 import { FunctionHistoryTable, FunctionsTable } from '../components/FunctionTables';
@@ -29,27 +29,44 @@ interface HistoryViewProps {
   history: SnapshotHistory;
   fetchInfo: FetchInfo | null;
   isSample: boolean;
+  selectedNetwork: string | null;
+  onSelectNetwork: (network: string) => void;
   selectedFunction: string;
   onSelect: (name: string) => void;
 }
 
 // The loaded history, which has at least one snapshot.
-function HistoryView({ history, fetchInfo, isSample, selectedFunction, onSelect }: HistoryViewProps) {
-  const { snapshots } = history;
+function HistoryView({ history, fetchInfo, isSample, selectedNetwork, onSelectNetwork, selectedFunction, onSelect }: HistoryViewProps) {
+  const networkGroups = useMemo(() => summarizeNetworks(history.snapshots), [history.snapshots]);
+  const defaultNetwork = snapshotNetwork(history.snapshots[history.snapshots.length - 1]);
+  const activeNetwork = selectedNetwork !== null && networkGroups.some(g => g.network === selectedNetwork)
+    ? selectedNetwork
+    : defaultNetwork;
+
+  const snapshots = useMemo(
+    () => (networkGroups.length > 1
+      ? history.snapshots.filter(s => snapshotNetwork(s) === activeNetwork)
+      : history.snapshots),
+    [history.snapshots, networkGroups.length, activeNetwork]
+  );
+  const omittedCount = history.snapshots.length - snapshots.length;
 
   const allFunctions = useMemo(
     () => Array.from(new Set(snapshots.flatMap(s => s.functions.map(f => f.name)))),
     [snapshots]
   );
-  const chartData = useMemo(() => toChartPoints(snapshots, selectedFunction), [snapshots, selectedFunction]);
+  const functionMissingOnNetwork = selectedFunction !== 'all' && !allFunctions.includes(selectedFunction);
+  const effectiveFunction = functionMissingOnNetwork ? 'all' : selectedFunction;
+
+  const chartData = useMemo(() => toChartPoints(snapshots, effectiveFunction), [snapshots, effectiveFunction]);
   const summaries = useMemo(() => functionSummaries(snapshots), [snapshots]);
   const selectedHistory = useMemo(
-    () => (selectedFunction !== 'all' ? functionHistory(snapshots, selectedFunction) : []),
-    [snapshots, selectedFunction]
+    () => (effectiveFunction !== 'all' ? functionHistory(snapshots, effectiveFunction) : []),
+    [snapshots, effectiveFunction]
   );
   const trends = useMemo(() => findTrends(snapshots), [snapshots]);
   const capRuleUsable = useMemo(() => capRuleApplies(snapshots), [snapshots]);
-  const hasRegression = useMemo(() => hasCpuRegression(snapshots), [snapshots]);
+  const regression = useMemo(() => detectRegressions(snapshots), [snapshots]);
 
   const showAllFunctions = useCallback(() => onSelect('all'), [onSelect]);
 
@@ -77,42 +94,89 @@ function HistoryView({ history, fetchInfo, isSample, selectedFunction, onSelect 
 
       <TelemetryGuide />
 
-      <StatusCards
-        latestSnapshot={snapshots[snapshots.length - 1]}
-        hasRegression={hasRegression}
-        functionCount={allFunctions.length}
-      />
+      {snapshots.length === 0 ? (
+        <div role="status" aria-label="No matching snapshots" className="glass-panel p-6 mb-8 border border-[#ff0080] bg-[#ff0080]/5">
+          <p className="text-xs text-[#ff0080] uppercase">No snapshots match the selected filters.</p>
+        </div>
+      ) : (
+        <>
+          <StatusCards
+            latestSnapshot={snapshots[snapshots.length - 1]}
+            regression={regression}
+            functionCount={allFunctions.length}
+          />
 
-      <TrendAlerts trends={trends} capRuleApplies={capRuleUsable} onSelect={onSelect} />
+          <TrendAlerts trends={trends} capRuleApplies={capRuleUsable} hasEnoughSnapshots={snapshots.length >= 2} onSelect={onSelect} />
+        </>
+      )}
 
       {/* Charts Section */}
       <div className="glass-panel overflow-hidden">
-        <div className="p-6 border-b border-[#00ff9d]/20 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-[#00ff9d]/5">
+        <div className="p-6 border-b border-[#00ff9d]/20 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 bg-[#00ff9d]/5">
           <div>
             <h2 className="text-lg font-bold text-[#00ff9d] flex items-center gap-2 uppercase tracking-widest">
               <Zap className="w-5 h-5" />
               RESOURCE_TELEMETRY
             </h2>
             <p className="text-[#00ff9d]/60 text-xs mt-2 uppercase">
-              {selectedFunction === 'all' ? '> Aggregate cost across all vectors' : `> Vector footprint: ${selectedFunction}`}
+              {effectiveFunction === 'all' ? '> Aggregate cost across all vectors' : `> Vector footprint: ${effectiveFunction}`}
             </p>
+            {functionMissingOnNetwork && (
+              <p role="status" className="text-[#ff0080] text-xs mt-2 uppercase">
+                Function &quot;{selectedFunction}&quot; is not present on {activeNetwork}; showing all functions.
+              </p>
+            )}
           </div>
 
-          <div className="flex items-center gap-3 w-full sm:w-auto">
-            <label htmlFor="function-select" className="text-xs text-[#00ff9d] font-bold uppercase tracking-widest">FILTER_VECTOR:</label>
-            <div className="relative w-full sm:w-64">
-              <select
-                id="function-select"
-                value={selectedFunction}
-                onChange={(e) => onSelect(e.target.value)}
-                className="glass-input text-[#00ff9d] text-xs block w-full p-2 pr-10 outline-none appearance-none cursor-pointer uppercase font-mono"
-              >
-                <option value="all" className="bg-[#030303]">* ALL_VECTORS (AGGREGATE)</option>
-                {allFunctions.map(fn => (
-                  <option key={fn} value={fn} className="bg-[#030303]">{'>'} {fn}</option>
-                ))}
-              </select>
-              <ChevronDown className="w-4 h-4 text-[#00ff9d] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 w-full lg:w-auto">
+            {networkGroups.length > 1 && (
+              <div className="flex flex-col gap-1 w-full sm:w-auto">
+                <div className="flex items-center gap-3 w-full sm:w-auto">
+                  <label htmlFor="network-select" className="text-xs text-[#00ff9d] font-bold uppercase tracking-widest">NETWORK:</label>
+                  <div className="relative w-full sm:w-72">
+                    <select
+                      id="network-select"
+                      value={activeNetwork}
+                      onChange={(e) => onSelectNetwork(e.target.value)}
+                      className="glass-input text-[#00ff9d] text-xs block w-full p-2 pr-10 outline-none appearance-none cursor-pointer uppercase font-mono"
+                    >
+                      {networkGroups.map(g => {
+                        const lastTime = g.lastGeneratedAt ? new Date(g.lastGeneratedAt).toLocaleString() : 'unknown';
+                        const snapWord = g.count === 1 ? 'snapshot' : 'snapshots';
+                        return (
+                          <option key={g.network} value={g.network} className="bg-[#030303]">
+                            {g.network} ({g.count} {snapWord}, last {lastTime})
+                          </option>
+                        );
+                      })}
+                    </select>
+                    <ChevronDown className="w-4 h-4 text-[#00ff9d] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                </div>
+                {omittedCount > 0 && (
+                  <p className="text-[10px] text-[#00ff9d]/60 uppercase">
+                    {omittedCount} {omittedCount === 1 ? 'snapshot' : 'snapshots'} on other networks hidden.
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center gap-3 w-full sm:w-auto">
+              <label htmlFor="function-select" className="text-xs text-[#00ff9d] font-bold uppercase tracking-widest">FILTER_VECTOR:</label>
+              <div className="relative w-full sm:w-64">
+                <select
+                  id="function-select"
+                  value={effectiveFunction}
+                  onChange={(e) => onSelect(e.target.value)}
+                  className="glass-input text-[#00ff9d] text-xs block w-full p-2 pr-10 outline-none appearance-none cursor-pointer uppercase font-mono"
+                >
+                  <option value="all" className="bg-[#030303]">* ALL_VECTORS (AGGREGATE)</option>
+                  {allFunctions.map(fn => (
+                    <option key={fn} value={fn} className="bg-[#030303]">{'>'} {fn}</option>
+                  ))}
+                </select>
+                <ChevronDown className="w-4 h-4 text-[#00ff9d] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              </div>
             </div>
           </div>
         </div>
@@ -135,10 +199,10 @@ function HistoryView({ history, fetchInfo, isSample, selectedFunction, onSelect 
           data={chartData}
           series={ENTRIES_SERIES}
         />
-        {selectedFunction === 'all' ? (
+        {effectiveFunction === 'all' ? (
           <FunctionsTable summaries={summaries} onSelect={onSelect} />
         ) : (
-          <FunctionHistoryTable name={selectedFunction} rows={selectedHistory} onBack={showAllFunctions} />
+          <FunctionHistoryTable name={effectiveFunction} rows={selectedHistory} onBack={showAllFunctions} />
         )}
       </div>
     </div>
@@ -149,6 +213,15 @@ function Dashboard() {
   const { source, state, load } = useHistory();
   // Kept here, so the selection survives loading another source.
   const [selectedFunction, setSelectedFunction] = useState<string>('all');
+  // Kept while reloading the same source; reset when opening another source.
+  const [selectedNetwork, setSelectedNetwork] = useState<string | null>(null);
+
+  const handleApplySource = useCallback((nextSource: string) => {
+    if (nextSource !== source) {
+      setSelectedNetwork(null);
+    }
+    load(nextSource);
+  }, [source, load]);
 
   const content = (current: HistoryState) => {
     switch (current.status) {
@@ -161,6 +234,8 @@ function Dashboard() {
           history={current.history}
           fetchInfo={current.fetchInfo}
           isSample={!source}
+          selectedNetwork={selectedNetwork}
+          onSelectNetwork={setSelectedNetwork}
           selectedFunction={selectedFunction}
           onSelect={setSelectedFunction}
         />
@@ -170,7 +245,7 @@ function Dashboard() {
 
   return (
     <div className="min-h-screen p-4 md:p-8 relative z-10 selection:bg-[#00ff9d] selection:text-black">
-      <Header onApplySource={load} />
+      <Header onApplySource={handleApplySource} />
 
       <main className="max-w-7xl mx-auto space-y-8 relative z-10 font-mono">
         {content(state)}

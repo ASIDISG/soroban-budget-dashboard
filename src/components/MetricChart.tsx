@@ -28,7 +28,11 @@ function MetricChart({ title, unit, data, series }: MetricChartProps) {
         {title} <span className="text-[#00ff9d]/60 font-normal">({unit})</span>
       </h3>
       {reported ? (
-        <div className="h-[300px] w-full">
+        <>
+          {data.length === 1 && (
+            <p className="text-[10px] text-[#00ff9d]/50 uppercase mb-2">Only 1 snapshot; at least 2 are needed to show a trend.</p>
+          )}
+          <div className="h-[300px] w-full">
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={data} margin={{ top: 10, right: 30, left: 20, bottom: 10 }}>
               <CartesianGrid strokeDasharray="2 2" stroke="rgba(0,255,157,0.1)" vertical={false} />
@@ -84,7 +88,8 @@ function MetricChart({ title, unit, data, series }: MetricChartProps) {
               ))}
             </LineChart>
           </ResponsiveContainer>
-        </div>
+          </div>
+        </>
       ) : (
         <p className="text-xs text-[#00ff9d]/60 uppercase">Not reported in these snapshots.</p>
       )}
