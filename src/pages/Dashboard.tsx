@@ -1,9 +1,10 @@
 import { useState, useMemo, useCallback } from 'react';
-import { Zap, ChevronDown, Clock, FlaskConical } from 'lucide-react';
+import { Zap, Clock, FlaskConical } from 'lucide-react';
 import type { SnapshotHistory } from '../api';
 import { functionHistory, functionSummaries, hasCpuRegression, toChartPoints } from '../metrics';
 import Header from '../components/Header';
 import MetricChart from '../components/MetricChart';
+import FunctionPicker from '../components/FunctionPicker';
 import { FunctionHistoryTable, FunctionsTable } from '../components/FunctionTables';
 import { EmptyScreen, ErrorScreen, LoadingScreen, RateLimitedScreen } from '../components/StateScreens';
 import StatusCards from '../components/StatusCards';
@@ -31,10 +32,11 @@ interface HistoryViewProps {
   isSample: boolean;
   selectedFunction: string;
   onSelect: (name: string) => void;
+  sourceKey: string;
 }
 
 // The loaded history, which has at least one snapshot.
-function HistoryView({ history, fetchInfo, isSample, selectedFunction, onSelect }: HistoryViewProps) {
+function HistoryView({ history, fetchInfo, isSample, selectedFunction, onSelect, sourceKey }: HistoryViewProps) {
   const { snapshots } = history;
 
   const allFunctions = useMemo(
@@ -94,27 +96,15 @@ function HistoryView({ history, fetchInfo, isSample, selectedFunction, onSelect 
               RESOURCE_TELEMETRY
             </h2>
             <p className="text-[#00ff9d]/60 text-xs mt-2 uppercase">
-              {selectedFunction === 'all' ? '> Aggregate cost across all vectors' : `> Vector footprint: ${selectedFunction}`}
+              {selectedFunction === 'all' ? '> Aggregate cost across all vectors' : <>&gt; Vector footprint: <span className="normal-case">{selectedFunction}</span></>}
             </p>
           </div>
 
-          <div className="flex items-center gap-3 w-full sm:w-auto">
-            <label htmlFor="function-select" className="text-xs text-[#00ff9d] font-bold uppercase tracking-widest">FILTER_VECTOR:</label>
-            <div className="relative w-full sm:w-64">
-              <select
-                id="function-select"
-                value={selectedFunction}
-                onChange={(e) => onSelect(e.target.value)}
-                className="glass-input text-[#00ff9d] text-xs block w-full p-2 pr-10 outline-none appearance-none cursor-pointer uppercase font-mono"
-              >
-                <option value="all" className="bg-[#030303]">* ALL_VECTORS (AGGREGATE)</option>
-                {allFunctions.map(fn => (
-                  <option key={fn} value={fn} className="bg-[#030303]">{'>'} {fn}</option>
-                ))}
-              </select>
-              <ChevronDown className="w-4 h-4 text-[#00ff9d] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            </div>
-          </div>
+          <FunctionPicker
+            summaries={summaries}
+            selectedFunction={selectedFunction}
+            onSelect={onSelect}
+          />
         </div>
 
         <MetricChart
@@ -136,7 +126,7 @@ function HistoryView({ history, fetchInfo, isSample, selectedFunction, onSelect 
           series={ENTRIES_SERIES}
         />
         {selectedFunction === 'all' ? (
-          <FunctionsTable summaries={summaries} onSelect={onSelect} />
+          <FunctionsTable summaries={summaries} onSelect={onSelect} sourceKey={sourceKey} />
         ) : (
           <FunctionHistoryTable name={selectedFunction} rows={selectedHistory} onBack={showAllFunctions} />
         )}
@@ -163,6 +153,7 @@ function Dashboard() {
           isSample={!source}
           selectedFunction={selectedFunction}
           onSelect={setSelectedFunction}
+          sourceKey={source || 'sample-data'}
         />
       );
     }
