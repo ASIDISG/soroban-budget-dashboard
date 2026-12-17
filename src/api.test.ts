@@ -1,13 +1,17 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { clearGithubCache, fetchSnapshotHistory, githubFetchInfo, maxAgeSeconds, parseHistory, rateLimitFrom, RateLimitError } from './api';
 
-const getContent = vi.fn();
+// Stands in for the network on github:// reads; a response body can be read only once, so each
+// call gets a new Response.
+const githubFetch = vi.fn<typeof fetch>();
 
-vi.mock('@octokit/rest', () => ({
-  Octokit: class {
-    rest = { repos: { getContent } };
-  },
-}));
+function githubResponds(body: string, headers: Record<string, string> = {}, status = 200) {
+  vi.stubGlobal('fetch', githubFetch);
+  githubFetch.mockImplementation(async () => new Response(body, {
+    status,
+    headers: { 'content-type': 'application/vnd.github.v3.raw; charset=utf-8', ...headers },
+  }));
+}
 
 function headers(values: Record<string, string | undefined>) {
   return (name: string) => values[name] ?? null;
@@ -66,7 +70,7 @@ describe('rateLimitFrom', () => {
 describe('fetchSnapshotHistory', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
-    getContent.mockReset();
+    githubFetch.mockReset();
     clearGithubCache();
   });
 
@@ -102,7 +106,7 @@ describe('fetchSnapshotHistory', () => {
   });
 
   it('says plainly when a GitHub file is not JSON', async () => {
-    getContent.mockResolvedValue({ data: '# README', headers: {} });
+    githubResponds('# README');
 
     await expect(fetchSnapshotHistory('github://owner/repo/main/README.md')).rejects.toThrow(
       'The data source did not return JSON. Check that the URL points to a history.json file.');
@@ -115,11 +119,11 @@ describe('fetchSnapshotHistory', () => {
   });
 
   it('turns a rate-limited GitHub request into a RateLimitError', async () => {
-    getContent.mockRejectedValue({
-      status: 403,
-      message: 'API rate limit exceeded for 203.0.113.1.',
-      response: { headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1793102400' } },
-    });
+    githubResponds(
+      JSON.stringify({ message: 'API rate limit exceeded for 203.0.113.1.' }),
+      { 'content-type': 'application/json; charset=utf-8', 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1793102400' },
+      403,
+    );
 
     const error = await fetchSnapshotHistory('github://owner/repo/main/history.json').catch((e: unknown) => e);
     expect(error).toBeInstanceOf(RateLimitError);
@@ -127,21 +131,53 @@ describe('fetchSnapshotHistory', () => {
 
   it('reads and checks a history file from GitHub as raw content', async () => {
     const history = { snapshots: [snapshot('2.0')] };
-    getContent.mockResolvedValue({ data: JSON.stringify(history), headers: {} });
+    githubResponds(JSON.stringify(history));
 
     await expect(fetchSnapshotHistory('github://owner/repo/main/history.json')).resolves.toEqual(history);
-    expect(getContent).toHaveBeenCalledWith({
-      owner: 'owner', repo: 'repo', ref: 'main', path: 'history.json', mediaType: { format: 'raw' },
-    });
+    expect(githubFetch).toHaveBeenCalledExactlyOnceWith(
+      'https://api.github.com/repos/owner/repo/contents/history.json?ref=main',
+      { headers: { Accept: 'application/vnd.github.v3.raw' } },
+    );
+  });
+
+  it.each([
+    { name: 'folders', url: 'github://o/r/main/a/b/history.json', want: 'o/r/contents/a%2Fb%2Fhistory.json?ref=main' },
+    { name: 'a space, # and ?', url: 'github://o/r/main/my runs/a#1?.json', want: 'o/r/contents/my%20runs%2Fa%231%3F.json?ref=main' },
+    { name: 'a percent sign', url: 'github://o/r/main/100%.json', want: 'o/r/contents/100%25.json?ref=main' },
+    { name: 'letters outside ASCII', url: 'github://o/r/main/é.json', want: 'o/r/contents/%C3%A9.json?ref=main' },
+    { name: '& and + in the branch', url: 'github://o/r/a&b+c/h.json', want: 'o/r/contents/h.json?ref=a%26b%2Bc' },
+  ])('encodes $name in a GitHub address', async ({ url, want }) => {
+    githubResponds(JSON.stringify({ snapshots: [] }));
+
+    await fetchSnapshotHistory(url);
+    expect(githubFetch.mock.calls[0][0]).toBe(`https://api.github.com/repos/${want}`);
+  });
+
+  it('keeps GitHub\'s own reason for other errors', async () => {
+    githubResponds(
+      JSON.stringify({ message: 'Not Found', documentation_url: 'https://docs.github.com/rest', status: '404' }),
+      { 'content-type': 'application/json; charset=utf-8' },
+      404,
+    );
+
+    await expect(fetchSnapshotHistory('github://owner/repo/main/history.json')).rejects.toThrow(
+      /^GitHub API fetch failed: Not Found - https:\/\/docs\.github\.com\/rest$/);
+  });
+
+  it('says when GitHub cannot be reached', async () => {
+    vi.stubGlobal('fetch', githubFetch);
+    githubFetch.mockRejectedValue(new TypeError('Failed to fetch'));
+
+    await expect(fetchSnapshotHistory('github://owner/repo/main/history.json')).rejects.toThrow('GitHub API fetch failed: Failed to fetch');
   });
 
   // GitHub's JSON form of a file over 1 MB: no content (checked on a 2.4 MB file, 2026-10-28).
-  // The raw form is a string, so this shape can only come back for something that is not a file.
+  // The raw form has its own content type, so JSON can only come back for something that is not a file.
   it.each([
     { name: 'a directory listing', data: [{ type: 'file', name: 'history.json' }] },
     { name: 'a JSON file object without content', data: { type: 'file', encoding: 'none', content: '' } },
   ])('rejects $name', async ({ data }) => {
-    getContent.mockResolvedValue({ data });
+    githubResponds(JSON.stringify(data), { 'content-type': 'application/json; charset=utf-8' });
 
     await expect(fetchSnapshotHistory('github://owner/repo/main/history')).rejects.toThrow('GitHub API fetch failed: Not a valid file');
   });
@@ -150,40 +186,40 @@ describe('fetchSnapshotHistory', () => {
     const url = 'github://owner/repo/main/history.json';
     const history = { snapshots: [snapshot('2.0')] };
     // The Contents API's own header (checked 2026-10-28).
-    const fresh60 = { data: JSON.stringify(history), headers: { 'cache-control': 'public, max-age=60, s-maxage=60' } };
+    const fresh60 = { 'cache-control': 'public, max-age=60, s-maxage=60' };
 
     it('reuses a result for its max-age and fetches again after it', async () => {
-      getContent.mockResolvedValue(fresh60);
+      githubResponds(JSON.stringify(history), fresh60);
       const t0 = Date.UTC(2026, 9, 29, 12, 0, 0);
 
       await fetchSnapshotHistory(url, () => t0);
       await expect(fetchSnapshotHistory(url, () => t0 + 59_999)).resolves.toEqual(history);
-      expect(getContent).toHaveBeenCalledTimes(1);
+      expect(githubFetch).toHaveBeenCalledTimes(1);
       expect(githubFetchInfo(url)).toEqual({ fetchedAt: new Date(t0), freshUntil: new Date(t0 + 60_000) });
 
       await fetchSnapshotHistory(url, () => t0 + 60_000);
-      expect(getContent).toHaveBeenCalledTimes(2);
+      expect(githubFetch).toHaveBeenCalledTimes(2);
       expect(githubFetchInfo(url)?.fetchedAt).toEqual(new Date(t0 + 60_000));
     });
 
     it('fetches every time when the response has no max-age', async () => {
-      getContent.mockResolvedValue({ data: JSON.stringify(history), headers: {} });
+      githubResponds(JSON.stringify(history));
 
       await fetchSnapshotHistory(url, () => 1000);
       await fetchSnapshotHistory(url, () => 1001);
-      expect(getContent).toHaveBeenCalledTimes(2);
+      expect(githubFetch).toHaveBeenCalledTimes(2);
     });
 
     it('keeps each URL separately', async () => {
-      getContent.mockResolvedValue(fresh60);
+      githubResponds(JSON.stringify(history), fresh60);
 
       await fetchSnapshotHistory(url, () => 1000);
       await fetchSnapshotHistory('github://owner/repo/main/other.json', () => 1001);
-      expect(getContent).toHaveBeenCalledTimes(2);
+      expect(githubFetch).toHaveBeenCalledTimes(2);
     });
 
     it('does not keep a history that fails its checks', async () => {
-      getContent.mockResolvedValue({ ...fresh60, data: JSON.stringify({ snapshots: [snapshot('3.0')] }) });
+      githubResponds(JSON.stringify({ snapshots: [snapshot('3.0')] }), fresh60);
 
       await expect(fetchSnapshotHistory(url, () => 1000)).rejects.toThrow(/schema_version "3\.0"/);
       expect(githubFetchInfo(url)).toBeNull();
