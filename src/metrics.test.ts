@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Snapshot, SnapshotFunction } from './api';
-import { functionHistory, functionSummaries, hasCpuRegression, metricValue, toChartPoints } from './metrics';
+import { comparisonRows, functionHistory, functionKey, functionSummaries, hasCpuRegression, metricValue, OTHER_KEY, stackedSeries, STACK_NAMED, toChartPoints } from './metrics';
 import type { FunctionRow, MetricKey } from './metrics';
 
 function fn(name: string, overrides: Partial<SnapshotFunction> = {}): SnapshotFunction {
@@ -177,5 +177,133 @@ describe('functionSummaries', () => {
   it('shows the repeated row when the name was never measured alone', () => {
     const [summary] = functionSummaries([snapshotAt('aaaaaaa111', [fn('mint'), fn('mint', { cpu_instructions: 900 })])]);
     expect(summary.latest).toMatchObject({ commit: 'aaaaaaa', present: false, repeated: true });
+  });
+});
+
+describe('comparisonRows', () => {
+  const snaps = [
+    snapshotAt('aaaaaaa111', [fn('mint', { cpu_instructions: 100 }), fn('burn', { cpu_instructions: 250 })]),
+    snapshotAt('bbbbbbb222', [fn('mint', { cpu_instructions: 120 })]),
+    snapshotAt('ccccccc333', [fn('mint', { read_entries: null }), fn('burn'), fn('burn')]),
+  ];
+
+  it('gives each function its own value per commit, as metricValue does for it alone', () => {
+    for (const key of ['cpu_instructions', 'read_entries'] as MetricKey[]) {
+      const rows = comparisonRows(snaps, ['mint', 'burn'], key);
+      expect(rows.map(r => r.commit)).toEqual(['aaaaaaa', 'bbbbbbb', 'ccccccc']);
+      rows.forEach((row, i) => {
+        expect(row[functionKey('mint')]).toBe(metricValue(snaps[i], 'mint', key));
+        expect(row[functionKey('burn')]).toBe(metricValue(snaps[i], 'burn', key));
+      });
+    }
+  });
+
+  it('leaves a gap, not 0, where a function is missing, repeated or unreported', () => {
+    const cpu = comparisonRows(snaps, ['mint', 'burn'], 'cpu_instructions');
+    expect(cpu[1][functionKey('burn')]).toBeNull();
+    expect(cpu[2][functionKey('burn')]).toBeNull();
+    expect(comparisonRows(snaps, ['mint'], 'read_entries')[2][functionKey('mint')]).toBeNull();
+  });
+
+  it('keeps a function called commit apart from the commit label', () => {
+    const [row] = comparisonRows([snapshotAt('aaaaaaa111', [fn('commit', { cpu_instructions: 5 })])], ['commit'], 'cpu_instructions');
+    expect(row.commit).toBe('aaaaaaa');
+    expect(row[functionKey('commit')]).toBe(5);
+  });
+
+  it('is empty for an empty history', () => {
+    expect(comparisonRows([], ['mint'], 'cpu_instructions')).toEqual([]);
+  });
+});
+
+describe('stackedSeries', () => {
+  const cpu = (name: string, cpu_instructions: number, extra: Partial<SnapshotFunction> = {}) => fn(name, { cpu_instructions, ...extra });
+  // Seven functions: the five largest are named, the two smallest grouped.
+  const seven = (scale: number) => [
+    cpu('swap', 900 * scale), cpu('deposit', 600 * scale), cpu('withdraw', 500 * scale), cpu('mint', 300 * scale),
+    cpu('burn', 200 * scale), cpu('claim', 60 * scale), cpu('init', 40 * scale),
+  ];
+  const sumOf = (row: Record<string, unknown>, keys: string[]) => keys.reduce((t, k) => t + (row[k] as number), 0);
+
+  it('splits each known total into parts that add up to metricValue', () => {
+    const snaps = [snapshotAt('aaaaaaa111', seven(1)), snapshotAt('bbbbbbb222', seven(2))];
+    const { parts, rows } = stackedSeries(snaps, 'cpu_instructions', false);
+    rows.forEach((row, i) => {
+      expect(sumOf(row, parts.map(p => p.key))).toBe(metricValue(snaps[i], 'all', 'cpu_instructions'));
+    });
+  });
+
+  it('names the largest functions and groups the rest as other', () => {
+    const { parts, rows, grouped } = stackedSeries([snapshotAt('aaaaaaa111', seven(1))], 'cpu_instructions', false);
+    expect(parts).toHaveLength(STACK_NAMED + 1);
+    expect(parts.map(p => p.label)).toEqual(['swap', 'deposit', 'withdraw', 'mint', 'burn', 'other (2)']);
+    expect(grouped).toEqual(['claim', 'init']);
+    expect(rows[0][OTHER_KEY]).toBe(100);
+  });
+
+  it('shows every function on its own when the group is opened', () => {
+    const { parts, grouped } = stackedSeries([snapshotAt('aaaaaaa111', seven(1))], 'cpu_instructions', true);
+    expect(parts.map(p => p.label)).toEqual(['swap', 'deposit', 'withdraw', 'mint', 'burn', 'claim', 'init']);
+    expect(grouped).toEqual(['claim', 'init']);
+  });
+
+  it('does not group a single leftover function', () => {
+    const six = seven(1).slice(0, 6);
+    const { parts, grouped } = stackedSeries([snapshotAt('aaaaaaa111', six)], 'cpu_instructions', false);
+    expect(parts.map(p => p.label)).toEqual(['swap', 'deposit', 'withdraw', 'mint', 'burn', 'claim']);
+    expect(grouped).toEqual([]);
+  });
+
+  it('keeps one order for every commit, set by the sum over the history', () => {
+    // burn is larger than mint at the first commit only; over the history mint is larger.
+    const snaps = [
+      snapshotAt('aaaaaaa111', [cpu('mint', 10), cpu('burn', 50)]),
+      snapshotAt('bbbbbbb222', [cpu('burn', 5), cpu('mint', 100)]),
+    ];
+    const { parts } = stackedSeries(snaps, 'cpu_instructions', false);
+    expect(parts.map(p => p.label)).toEqual(['mint', 'burn']);
+    // Ties fall back to the name, so the order does not depend on snapshot order.
+    const tied = stackedSeries([snapshotAt('aaaaaaa111', [cpu('zeta', 5), cpu('alpha', 5)])], 'cpu_instructions', false);
+    expect(tied.parts.map(p => p.label)).toEqual(['alpha', 'zeta']);
+  });
+
+  it('leaves a whole commit as a gap, not a partial stack, when any value is unknown', () => {
+    const snaps = [
+      snapshotAt('aaaaaaa111', [fn('mint', { read_entries: 3 }), fn('burn', { read_entries: 2 })]),
+      snapshotAt('bbbbbbb222', [fn('mint', { read_entries: 4 }), fn('burn', { read_entries: null })]),
+      snapshotAt('ccccccc333', []),
+    ];
+    const { parts, rows } = stackedSeries(snaps, 'read_entries', false);
+    expect(metricValue(snaps[1], 'all', 'read_entries')).toBeNull();
+    for (const part of parts) {
+      expect(rows[1][part.key]).toBeNull();
+      expect(rows[2][part.key]).toBeNull();
+    }
+    expect(rows[0][functionKey('mint')]).toBe(3);
+    // The unknown snapshot does not count toward the order either.
+    expect(parts.map(p => p.label)).toEqual(['mint', 'burn']);
+  });
+
+  it('has no part, rather than 0, for a function absent from a commit', () => {
+    const snaps = [snapshotAt('aaaaaaa111', [cpu('mint', 10), cpu('old', 5)]), snapshotAt('bbbbbbb222', [cpu('mint', 12)])];
+    const { rows } = stackedSeries(snaps, 'cpu_instructions', false);
+    expect(rows[1][functionKey('old')]).toBeNull();
+    expect(rows[1][functionKey('mint')]).toBe(12);
+  });
+
+  it('adds every entry of a repeated name, as the total does', () => {
+    const snap = snapshotAt('aaaaaaa111', [cpu('mint', 10), cpu('mint', 30), cpu('burn', 5)]);
+    const { rows } = stackedSeries([snap], 'cpu_instructions', false);
+    expect(rows[0][functionKey('mint')]).toBe(40);
+    expect((rows[0][functionKey('mint')] as number) + (rows[0][functionKey('burn')] as number)).toBe(metricValue(snap, 'all', 'cpu_instructions'));
+  });
+
+  it('keeps a real 0 as 0', () => {
+    const { rows } = stackedSeries([snapshotAt('aaaaaaa111', [cpu('mint', 10), cpu('noop', 0)])], 'cpu_instructions', false);
+    expect(rows[0][functionKey('noop')]).toBe(0);
+  });
+
+  it('is empty for an empty history', () => {
+    expect(stackedSeries([], 'cpu_instructions', false)).toEqual({ parts: [], rows: [], grouped: [] });
   });
 });

@@ -1,26 +1,26 @@
 import { memo } from 'react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
-import type { ChartPoint, MetricKey } from '../metrics';
+import type { SeriesRow } from '../metrics';
 
 export interface MetricSeries {
-  key: MetricKey;
+  key: string;
   name: string;
   color: string;
-  // A dashed line tells the series apart without relying on color.
-  dashed?: boolean;
+  // A dash pattern (SVG stroke-dasharray) tells the series apart without relying on color.
+  dash?: string;
 }
 
 interface MetricChartProps {
   title: string;
   unit: string;
-  data: ChartPoint[];
+  data: SeriesRow[];
   series: MetricSeries[];
 }
 
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 
 function MetricChart({ title, unit, data, series }: MetricChartProps) {
-  const reported = data.some(point => series.some(s => point[s.key] !== null));
+  const reported = data.some(point => series.some(s => typeof point[s.key] === 'number'));
 
   return (
     <section className="p-6 bg-black/40 border-t border-[#00ff9d]/20" aria-label={title}>
@@ -77,7 +77,7 @@ function MetricChart({ title, unit, data, series }: MetricChartProps) {
                   name={s.name}
                   stroke={s.color}
                   strokeWidth={2}
-                  strokeDasharray={s.dashed ? '6 4' : undefined}
+                  strokeDasharray={s.dash}
                   dot={{ r: 4, strokeWidth: 0, fill: s.color }}
                   activeDot={{ r: 5, strokeWidth: 0, fill: s.color }}
                 />
