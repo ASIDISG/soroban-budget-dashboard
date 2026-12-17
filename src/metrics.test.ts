@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Snapshot, SnapshotFunction } from './api';
-import { compareFunctionNames, functionHistory, functionSummaries, groupFunctionSummaries, metricValue, toChartPoints } from './metrics';
+import { functionHistory, functionSummaries, hasCpuRegression, metricValue, toChartPoints } from './metrics';
 import type { FunctionRow, MetricKey } from './metrics';
 
 function fn(name: string, overrides: Partial<SnapshotFunction> = {}): SnapshotFunction {
@@ -27,18 +27,6 @@ function snapshot(functions: SnapshotFunction[]): Snapshot {
     functions,
   };
 }
-
-describe('compareFunctionNames', () => {
-  it('sorts numerically and keeps case-only differences distinct', () => {
-    expect(['vault10', 'mint', 'Vault2', 'Mint', 'vault1'].sort(compareFunctionNames)).toEqual([
-      'Mint',
-      'mint',
-      'vault1',
-      'Vault2',
-      'vault10',
-    ]);
-  });
-});
 
 describe('metricValue', () => {
   const cases: { name: string; snap: Snapshot; selected: string; key: MetricKey; want: number | null }[] = [
@@ -138,6 +126,26 @@ describe('functionHistory', () => {
   });
 });
 
+describe('hasCpuRegression', () => {
+  const cpu = (value: number, name = 'mint') => fn(name, { cpu_instructions: value });
+
+  const cases: { name: string; snapshots: SnapshotFunction[][]; want: boolean }[] = [
+    { name: 'no snapshots', snapshots: [], want: false },
+    { name: 'one snapshot', snapshots: [[cpu(100)]], want: false },
+    { name: 'a rise above 10%', snapshots: [[cpu(100)], [cpu(111)]], want: true },
+    { name: 'a rise of exactly 10%', snapshots: [[cpu(100)], [cpu(110)]], want: false },
+    { name: 'a fall', snapshots: [[cpu(100)], [cpu(50)]], want: false },
+    { name: 'a rise in only one of two functions', snapshots: [[cpu(100), cpu(100, 'burn')], [cpu(100), cpu(200, 'burn')]], want: true },
+    { name: 'a rise before the last two snapshots', snapshots: [[cpu(100)], [cpu(200)], [cpu(200)]], want: false },
+    { name: 'a new function', snapshots: [[cpu(100)], [cpu(100), cpu(900, 'burn')]], want: false },
+    { name: 'a name repeated in the latest snapshot', snapshots: [[cpu(100)], [cpu(100), cpu(900)]], want: false },
+    { name: 'a name repeated in the previous snapshot', snapshots: [[cpu(100), cpu(100)], [cpu(900)]], want: false },
+  ];
+  it.each(cases)('$name → $want', ({ snapshots, want }) => {
+    expect(hasCpuRegression(snapshots.map(functions => snapshot(functions)))).toBe(want);
+  });
+});
+
 describe('functionSummaries', () => {
   it('lists latest-snapshot functions first, then removed ones with their last measurement', () => {
     const summaries = functionSummaries([
@@ -169,55 +177,5 @@ describe('functionSummaries', () => {
   it('shows the repeated row when the name was never measured alone', () => {
     const [summary] = functionSummaries([snapshotAt('aaaaaaa111', [fn('mint'), fn('mint', { cpu_instructions: 900 })])]);
     expect(summary.latest).toMatchObject({ commit: 'aaaaaaa', present: false, repeated: true });
-  });
-});
-
-
-describe('groupFunctionSummaries', () => {
-  it('groups by the text before the first separator and finds the largest known change', () => {
-    const summaries = functionSummaries([
-      snapshotAt('aaaaaaa111', [
-        fn('vault_deposit', { cpu_instructions: 100, read_bytes: 40 }),
-        fn('vault_withdraw', { cpu_instructions: 100, read_bytes: 40 }),
-        fn('token.mint'),
-        fn('plain'),
-        fn('_hidden'),
-        fn('trailing_'),
-      ]),
-      snapshotAt('bbbbbbb222', [
-        fn('vault_deposit', { cpu_instructions: 150, read_bytes: 40 }),
-        fn('vault_withdraw', { cpu_instructions: 80, read_bytes: 100 }),
-        fn('token.mint'),
-        fn('plain'),
-        fn('_hidden'),
-        fn('trailing_'),
-      ]),
-    ]);
-
-    const grouped = groupFunctionSummaries(summaries, '_');
-
-    expect(grouped.groups).toHaveLength(1);
-    expect(grouped.groups[0].name).toBe('vault');
-    expect(grouped.groups[0].summaries.map(summary => summary.name)).toEqual(['vault_deposit', 'vault_withdraw']);
-    expect(grouped.groups[0].largestChange).toEqual({
-      functionName: 'vault_withdraw',
-      metric: 'read_bytes',
-      changePct: 150,
-    });
-    expect(grouped.ungrouped.map(summary => summary.name)).toEqual(['_hidden', 'plain', 'token.mint', 'trailing_']);
-  });
-
-  it.each([
-    { separator: '.' as const, names: ['vault.deposit', 'vault.withdraw', 'token_mint'], group: 'vault', ungrouped: ['token_mint'] },
-    { separator: '/' as const, names: ['vault/deposit', 'token/mint', 'plain'], group: 'token', ungrouped: ['plain'] },
-    { separator: '::' as const, names: ['vault::deposit', 'vault::withdraw', 'vault:check'], group: 'vault', ungrouped: ['vault:check'] },
-  ])('supports the $separator separator', ({ separator, names, group, ungrouped }) => {
-    const summaries = functionSummaries([snapshot(names.map(name => fn(name)))]);
-    const grouped = groupFunctionSummaries(summaries, separator);
-
-    expect(grouped.groups.map(g => g.name)).toContain(group);
-    expect(grouped.ungrouped.map(summary => summary.name)).toEqual(ungrouped);
-    // A single snapshot has no previous measurement, so no change is known.
-    expect(grouped.groups.every(g => g.largestChange === null)).toBe(true);
   });
 });
