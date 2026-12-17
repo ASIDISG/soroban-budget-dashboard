@@ -81,8 +81,6 @@ const SAMPLE_HISTORY: SnapshotHistory = {
   ]
 };
 
-import { Octokit } from '@octokit/rest';
-
 // Versions of core's snapshot schema (soroban-budget-core SCHEMA.md) this
 // dashboard can read. Any other version is rejected rather than guessed at.
 export const SUPPORTED_SCHEMA_VERSIONS = ['1.0', '2.0'];
@@ -179,14 +177,23 @@ export function parseHistory(data: unknown): SnapshotHistory {
   throw new Error('The data source is not a snapshot history: expected an object with a "snapshots" array, a single snapshot, or a list of snapshots.');
 }
 
-interface OctokitRequestError {
-  status: number;
-  message: string;
-  response?: { headers: Record<string, string | number | undefined> };
+// The reason in a GitHub error response, with its documentation link when there is one.
+function githubErrorMessage(body: string): string {
+  try {
+    const data: unknown = JSON.parse(body);
+    if (isRecord(data) && typeof data.message === 'string') {
+      return typeof data.documentation_url === 'string' ? `${data.message} - ${data.documentation_url}` : data.message;
+    }
+  } catch {
+    // Not JSON: the body is the message.
+  }
+  return body;
 }
 
-function isOctokitRequestError(error: unknown): error is OctokitRequestError {
-  return isRecord(error) && typeof error.status === 'number' && typeof error.message === 'string';
+// The Contents API address of a file. Each name is encoded, so one with a space, "#" or "?" works.
+function contentsUrl(owner: string, repo: string, ref: string, path: string): string {
+  const [o, r, p, q] = [owner, repo, path, ref].map(encodeURIComponent);
+  return `https://api.github.com/repos/${o}/${r}/contents/${p}?ref=${q}`;
 }
 
 // A github:// read costs one of the 60 unauthenticated requests per hour, even when GitHub
@@ -248,38 +255,27 @@ export async function fetchSnapshotHistory(dataSourceUrl?: string, now: () => nu
       const cached = githubCache.get(dataSourceUrl);
       if (cached && now() < cached.freshUntil) return cached.history;
 
-      const octokit = new Octokit();
       let content: string;
-      let cacheControl: string | undefined;
+      let cacheControl: string | null;
       try {
         // The raw media type returns the file itself. The default JSON response leaves `content`
         // empty for files over 1 MB, which a long history of a contract with many functions
         // reaches (checked 2026-10-28).
-        const response = await octokit.rest.repos.getContent({
-          owner,
-          repo,
-          path,
-          ref,
-          mediaType: { format: 'raw' },
+        const response = await fetch(contentsUrl(owner, repo, ref, path), {
+          headers: { Accept: 'application/vnd.github.v3.raw' },
         });
-
-        // Octokit types the response as the JSON form; with the raw media type a file arrives
-        // as a string, and a directory still arrives as its JSON listing.
-        const data: unknown = response.data;
-        if (typeof data !== 'string') {
+        content = await response.text();
+        if (!response.ok) {
+          const message = githubErrorMessage(content);
+          throw rateLimitFrom(response.status, name => response.headers.get(name), message) ?? new Error(message);
+        }
+        // A file arrives with the raw media type; a directory still arrives as its JSON listing.
+        if (/^application\/json\b/i.test(response.headers.get('content-type') ?? '')) {
           throw new Error('Not a valid file');
         }
-        content = data;
-        cacheControl = response.headers['cache-control'];
+        cacheControl = response.headers.get('cache-control');
       } catch (error: unknown) {
-        if (isOctokitRequestError(error)) {
-          const headers = error.response?.headers ?? {};
-          const rateLimit = rateLimitFrom(error.status, name => {
-            const value = headers[name];
-            return value === undefined ? null : String(value);
-          }, error.message);
-          if (rateLimit) throw rateLimit;
-        }
+        if (error instanceof RateLimitError) throw error;
         const message = error instanceof Error ? error.message : String(error);
         throw new Error(`GitHub API fetch failed: ${message}`);
       }
