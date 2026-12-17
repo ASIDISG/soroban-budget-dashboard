@@ -3,6 +3,7 @@ import { Zap, ChevronDown, Clock, FlaskConical } from 'lucide-react';
 import type { SnapshotHistory } from '../api';
 import { functionHistory, functionSummaries, hasCpuRegression, toChartPoints } from '../metrics';
 import Header from '../components/Header';
+import ErrorBoundary from '../components/ErrorBoundary';
 import MetricChart from '../components/MetricChart';
 import { FunctionHistoryTable, FunctionsTable } from '../components/FunctionTables';
 import { EmptyScreen, ErrorScreen, LoadingScreen, RateLimitedScreen } from '../components/StateScreens';
@@ -52,6 +53,7 @@ function HistoryView({ history, fetchInfo, isSample, selectedFunction, onSelect 
   const hasRegression = useMemo(() => hasCpuRegression(snapshots), [snapshots]);
 
   const showAllFunctions = useCallback(() => onSelect('all'), [onSelect]);
+  const tableResetKey = useMemo(() => ({ history, selectedFunction }), [history, selectedFunction]);
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-4 duration-700 ease-out fill-mode-both">
@@ -117,29 +119,41 @@ function HistoryView({ history, fetchInfo, isSample, selectedFunction, onSelect 
           </div>
         </div>
 
-        <MetricChart
-          title="CPU instructions"
-          unit="instructions"
-          data={chartData}
-          series={CPU_SERIES}
-        />
-        <MetricChart
-          title="Ledger bytes"
-          unit="bytes"
-          data={chartData}
-          series={BYTES_SERIES}
-        />
-        <MetricChart
-          title="Footprint entries"
-          unit="entries"
-          data={chartData}
-          series={ENTRIES_SERIES}
-        />
-        {selectedFunction === 'all' ? (
-          <FunctionsTable summaries={summaries} onSelect={onSelect} />
-        ) : (
-          <FunctionHistoryTable name={selectedFunction} rows={selectedHistory} onBack={showAllFunctions} />
-        )}
+        <ErrorBoundary level="section" sectionName="CPU instructions chart" resetKey={history}>
+          <MetricChart
+            title="CPU instructions"
+            unit="instructions"
+            data={chartData}
+            series={CPU_SERIES}
+          />
+        </ErrorBoundary>
+        <ErrorBoundary level="section" sectionName="Ledger bytes chart" resetKey={history}>
+          <MetricChart
+            title="Ledger bytes"
+            unit="bytes"
+            data={chartData}
+            series={BYTES_SERIES}
+          />
+        </ErrorBoundary>
+        <ErrorBoundary level="section" sectionName="Footprint entries chart" resetKey={history}>
+          <MetricChart
+            title="Footprint entries"
+            unit="entries"
+            data={chartData}
+            series={ENTRIES_SERIES}
+          />
+        </ErrorBoundary>
+        <ErrorBoundary
+          level="section"
+          sectionName={selectedFunction === 'all' ? 'Functions table' : `${selectedFunction} history table`}
+          resetKey={tableResetKey}
+        >
+          {selectedFunction === 'all' ? (
+            <FunctionsTable summaries={summaries} onSelect={onSelect} />
+          ) : (
+            <FunctionHistoryTable name={selectedFunction} rows={selectedHistory} onBack={showAllFunctions} />
+          )}
+        </ErrorBoundary>
       </div>
     </div>
   );

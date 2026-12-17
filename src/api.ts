@@ -123,8 +123,59 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-// Checks the history's shape and every snapshot's schema_version before any
-// field is used.
+const REQUIRED_FUNCTION_NUMBERS = [
+  'cpu_instructions',
+  'read_bytes',
+  'write_bytes',
+  'pct_of_network_cap',
+] as const;
+
+const OPTIONAL_FUNCTION_NUMBERS = [
+  'read_entries',
+  'write_entries',
+] as const;
+
+function isValidNonNegativeFinite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function validateFunctionEntry(
+  fn: unknown,
+  snapshotLabel: string,
+  index: number,
+): void {
+  if (!isRecord(fn)) {
+    throw new Error(`${snapshotLabel}, function ${index + 1} is not an object.`);
+  }
+  if (typeof fn.name !== 'string' || fn.name.trim() === '') {
+    throw new Error(`${snapshotLabel}, function ${index + 1} has invalid "name": expected a non-empty string.`);
+  }
+  const fnLabel = `${snapshotLabel}, function "${fn.name}"`;
+
+  if (fn.fixture_id !== undefined && typeof fn.fixture_id !== 'string') {
+    throw new Error(`${fnLabel} has invalid "fixture_id": expected a string.`);
+  }
+
+  for (const field of REQUIRED_FUNCTION_NUMBERS) {
+    if (!isValidNonNegativeFinite(fn[field])) {
+      throw new Error(`${fnLabel} has invalid "${field}": expected a finite non-negative number.`);
+    }
+  }
+
+  if (fn.memory_bytes !== null && !isValidNonNegativeFinite(fn.memory_bytes)) {
+    throw new Error(`${fnLabel} has invalid "memory_bytes": expected a finite non-negative number or null.`);
+  }
+
+  for (const field of OPTIONAL_FUNCTION_NUMBERS) {
+    const value = fn[field];
+    if (value !== undefined && value !== null && !isValidNonNegativeFinite(value)) {
+      throw new Error(`${fnLabel} has invalid "${field}": expected a finite non-negative number, null, or undefined.`);
+    }
+  }
+}
+
+// Checks the history's shape, every snapshot's schema_version and metadata,
+// and every function entry before any field is used.
 export function parseHistory(data: unknown): SnapshotHistory {
   if (!isRecord(data) || !Array.isArray(data.snapshots)) {
     throw new Error('The data source is not a snapshot history: expected an object with a "snapshots" array.');
@@ -137,16 +188,26 @@ export function parseHistory(data: unknown): SnapshotHistory {
     const commit = typeof snapshot.commit_sha === 'string' && snapshot.commit_sha !== ''
       ? ` (commit ${snapshot.commit_sha.substring(0, 7)})`
       : '';
+    const snapshotLabel = `Snapshot ${i + 1}${commit}`;
     const version = snapshot.schema_version;
     if (typeof version !== 'string' || version === '') {
-      throw new Error(`Snapshot ${i + 1}${commit} has no schema_version. Supported versions: ${supported}.`);
+      throw new Error(`${snapshotLabel} has no schema_version. Supported versions: ${supported}.`);
     }
     if (!SUPPORTED_SCHEMA_VERSIONS.includes(version)) {
-      throw new Error(`Snapshot ${i + 1}${commit} has schema_version "${version}", which this dashboard does not support. Supported versions: ${supported}.`);
+      throw new Error(`${snapshotLabel} has schema_version "${version}", which this dashboard does not support. Supported versions: ${supported}.`);
+    }
+    if (typeof snapshot.commit_sha !== 'string') {
+      throw new Error(`${snapshotLabel} has invalid "commit_sha": expected a string.`);
+    }
+    if (typeof snapshot.generated_at !== 'string') {
+      throw new Error(`${snapshotLabel} has invalid "generated_at": expected a string.`);
     }
     if (!Array.isArray(snapshot.functions)) {
-      throw new Error(`Snapshot ${i + 1}${commit} has no "functions" array.`);
+      throw new Error(`${snapshotLabel} has no "functions" array.`);
     }
+    snapshot.functions.forEach((fn: unknown, j: number) => {
+      validateFunctionEntry(fn, snapshotLabel, j);
+    });
   });
   // The checks above cover what the dashboard relies on before reading fields.
   return data as unknown as SnapshotHistory;

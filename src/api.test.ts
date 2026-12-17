@@ -21,10 +21,24 @@ function snapshot(version: unknown, extra: Record<string, unknown> = {}) {
   return { schema_version: version, network: 'testnet', generated_at: '', commit_sha: 'abcdef0123', functions: [], ...extra };
 }
 
+function validFn(extra: Record<string, unknown> = {}) {
+  return {
+    name: 'mint',
+    fixture_id: 'test1',
+    cpu_instructions: 1000,
+    memory_bytes: 500,
+    read_bytes: 200,
+    write_bytes: 100,
+    pct_of_network_cap: 0.05,
+    ...extra,
+  };
+}
+
 describe('parseHistory', () => {
   it.each([
-    { name: 'accepts schema 1.0', data: { snapshots: [snapshot('1.0')] } },
-    { name: 'accepts schema 2.0', data: { snapshots: [snapshot('2.0')] } },
+    { name: 'accepts schema 1.0', data: { snapshots: [snapshot('1.0', { functions: [validFn({ memory_bytes: 0 })] })] } },
+    { name: 'accepts schema 2.0 with null memory_bytes and omitted entry counts', data: { snapshots: [snapshot('2.0', { functions: [validFn({ memory_bytes: null })] })] } },
+    { name: 'accepts schema 2.0 with null or numeric entry counts', data: { snapshots: [snapshot('2.0', { functions: [validFn({ read_entries: null, write_entries: 0 })] })] } },
     { name: 'accepts an empty history', data: { snapshots: [] } },
   ])('$name', ({ data }) => {
     expect(parseHistory(data)).toBe(data);
@@ -37,7 +51,15 @@ describe('parseHistory', () => {
     { name: 'rejects a missing schema_version', data: { snapshots: [snapshot(undefined)] }, error: /^Snapshot 1 \(commit abcdef0\) has no schema_version\. Supported versions: 1\.0, 2\.0\./ },
     { name: 'rejects a numeric schema_version', data: { snapshots: [snapshot(2)] }, error: /has no schema_version/ },
     { name: 'rejects an unknown schema_version', data: { snapshots: [snapshot('2.0'), snapshot('3.0')] }, error: /^Snapshot 2 \(commit abcdef0\) has schema_version "3\.0", which this dashboard does not support/ },
+    { name: 'rejects non-string commit_sha', data: { snapshots: [snapshot('2.0', { commit_sha: 123 })] }, error: /^Snapshot 1 has invalid "commit_sha"/ },
+    { name: 'rejects non-string generated_at', data: { snapshots: [snapshot('2.0', { generated_at: null })] }, error: /^Snapshot 1 \(commit abcdef0\) has invalid "generated_at"/ },
     { name: 'rejects a missing functions array', data: { snapshots: [snapshot('2.0', { functions: null })] }, error: /has no "functions" array/ },
+    { name: 'rejects a function entry that is not an object', data: { snapshots: [snapshot('2.0', { functions: ['bad'] })] }, error: /^Snapshot 1 \(commit abcdef0\), function 1 is not an object/ },
+    { name: 'rejects a function entry with empty name', data: { snapshots: [snapshot('2.0', { functions: [validFn({ name: '   ' })] })] }, error: /^Snapshot 1 \(commit abcdef0\), function 1 has invalid "name"/ },
+    { name: 'rejects negative cpu_instructions', data: { snapshots: [snapshot('2.0', { functions: [validFn({ cpu_instructions: -1 })] })] }, error: /^Snapshot 1 \(commit abcdef0\), function "mint" has invalid "cpu_instructions"/ },
+    { name: 'rejects non-finite pct_of_network_cap', data: { snapshots: [snapshot('2.0', { functions: [validFn({ pct_of_network_cap: Number.NaN })] })] }, error: /^Snapshot 1 \(commit abcdef0\), function "mint" has invalid "pct_of_network_cap"/ },
+    { name: 'rejects negative memory_bytes', data: { snapshots: [snapshot('2.0', { functions: [validFn({ memory_bytes: -5 })] })] }, error: /^Snapshot 1 \(commit abcdef0\), function "mint" has invalid "memory_bytes"/ },
+    { name: 'rejects string read_entries', data: { snapshots: [snapshot('2.0', { functions: [validFn({ read_entries: '3' })] })] }, error: /^Snapshot 1 \(commit abcdef0\), function "mint" has invalid "read_entries"/ },
   ])('$name', ({ data, error }) => {
     expect(() => parseHistory(data)).toThrow(error);
   });
