@@ -1,7 +1,9 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
-import { Activity, CheckCircle2, AlertTriangle, Settings, RefreshCw, Zap, Server, Database, ChevronDown, Info, BookOpen, Clock, FlaskConical } from 'lucide-react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import type { KeyboardEvent } from 'react';
+import { Activity, CheckCircle2, AlertTriangle, Settings, RefreshCw, Zap, Server, Database, ChevronDown, Info, BookOpen, Clock, FlaskConical, X } from 'lucide-react';
 import { fetchSnapshotHistory, githubFetchInfo, RateLimitError } from '../api';
 import type { SnapshotHistory } from '../api';
+import { clearRecentSources, forgetRecentSource, loadRecentSources, rememberRecentSource } from '../recentSources';
 import { functionHistory, functionSummaries, toChartPoints, uniqueFunction } from '../metrics';
 import MetricChart from '../components/MetricChart';
 import { FunctionHistoryTable, FunctionsTable } from '../components/FunctionTables';
@@ -31,6 +33,10 @@ function Dashboard() {
   // Bumped by the refresh button, so applying the same URL again reloads it.
   const [reloadCount, setReloadCount] = useState(0);
   const [fetchInfo, setFetchInfo] = useState<{ fetchedAt: Date; freshUntil: Date } | null>(null);
+  const [recentSources, setRecentSources] = useState<string[]>(() => loadRecentSources());
+  const [recentOpen, setRecentOpen] = useState(false);
+  const [activeRecent, setActiveRecent] = useState(-1);
+  const recentContainerRef = useRef<HTMLDivElement>(null);
 
   // Loading starts true and the apply handler resets it, so the effect only reports the result.
   useEffect(() => {
@@ -40,6 +46,9 @@ function Dashboard() {
         if (isMounted) {
           setHistory(data);
           setFetchInfo(dataSourceUrl.startsWith('github://') ? githubFetchInfo(dataSourceUrl) : null);
+          if (dataSourceUrl) {
+            setRecentSources(current => rememberRecentSource(dataSourceUrl, current));
+          }
           setLoading(false);
         }
       })
@@ -57,6 +66,56 @@ function Dashboard() {
     setError(null);
     setDataSourceUrl(tempUrl);
     setReloadCount(count => count + 1);
+  };
+
+  const recentListOpen = recentOpen && recentSources.length > 0;
+
+  const selectRecentSource = (url: string) => {
+    setTempUrl(url);
+    setRecentOpen(false);
+    setActiveRecent(-1);
+  };
+
+  const handleRemoveRecent = (url: string) => {
+    setRecentSources(current => forgetRecentSource(url, current));
+    setActiveRecent(-1);
+  };
+
+  const handleClearRecent = () => {
+    setRecentSources(clearRecentSources());
+    setRecentOpen(false);
+    setActiveRecent(-1);
+  };
+
+  const handleUrlKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    const key = event.key;
+    if (key === 'Escape') {
+      if (recentListOpen) {
+        event.preventDefault();
+        setRecentOpen(false);
+        setActiveRecent(-1);
+      }
+      return;
+    }
+    if (key === 'ArrowDown' || key === 'ArrowUp') {
+      if (recentSources.length === 0) return;
+      event.preventDefault();
+      if (!recentListOpen) {
+        setRecentOpen(true);
+        setActiveRecent(key === 'ArrowDown' ? 0 : recentSources.length - 1);
+        return;
+      }
+      const delta = key === 'ArrowDown' ? 1 : -1;
+      setActiveRecent(index => {
+        if (index < 0) return key === 'ArrowDown' ? 0 : recentSources.length - 1;
+        return (index + delta + recentSources.length) % recentSources.length;
+      });
+      return;
+    }
+    if (key === 'Enter' && recentListOpen && activeRecent >= 0) {
+      event.preventDefault();
+      selectRecentSource(recentSources[activeRecent]);
+    }
   };
 
   const allFunctions = useMemo(() => {
@@ -102,7 +161,7 @@ function Dashboard() {
   return (
     <div className="min-h-screen p-4 md:p-8 relative z-10 selection:bg-[#00ff9d] selection:text-black">
       
-      <header className="mb-10 flex flex-col md:flex-row items-start md:items-center justify-between pb-6 gap-6 glass-panel p-6 relative overflow-hidden">
+      <header className="mb-10 flex flex-col md:flex-row items-start md:items-center justify-between pb-6 gap-6 glass-panel p-6 relative">
         <div className="flex items-center gap-4 relative z-10 min-w-0 max-w-full md:shrink-0">
           <div className="shrink-0 bg-[#00ff9d]/10 p-3 border border-[#00ff9d]/30 shadow-[0_0_15px_rgba(0,255,157,0.3)]">
             <Activity className="w-8 h-8 text-[#00ff9d]" />
@@ -124,21 +183,94 @@ function Dashboard() {
             READ DOCS
           </a>
           
-          <div className="flex overflow-hidden glass-input w-full md:w-64 shadow-inner">
-            <input 
-              type="text" 
-              placeholder="DATASOURCE_URL" 
-              className="bg-transparent px-4 py-3 outline-none text-xs w-full text-[#00ff9d] placeholder:text-[#00ff9d]/30 font-mono"
-              value={tempUrl}
-              onChange={(e) => setTempUrl(e.target.value)}
-            />
-            <button 
-              onClick={handleApplyUrl} 
-              className="glass-button px-4 py-3 flex items-center justify-center font-medium border-l border-[#00ff9d]/40"
-              aria-label="Refresh Data"
-            >
-              <RefreshCw className="w-4 h-4" />
-            </button>
+          <div ref={recentContainerRef} className="relative w-full md:w-64">
+            <div className="flex overflow-hidden glass-input w-full shadow-inner">
+              <input 
+                type="text" 
+                placeholder="DATASOURCE_URL" 
+                role="combobox"
+                aria-expanded={recentListOpen}
+                aria-controls="recent-data-sources-listbox"
+                aria-autocomplete="list"
+                aria-activedescendant={recentListOpen && activeRecent >= 0 ? `recent-source-${activeRecent}` : undefined}
+                autoComplete="off"
+                className="bg-transparent px-4 py-3 outline-none text-xs w-full text-[#00ff9d] placeholder:text-[#00ff9d]/30 font-mono"
+                value={tempUrl}
+                onChange={(e) => setTempUrl(e.target.value)}
+                onFocus={() => {
+                  if (recentSources.length > 0) {
+                    setRecentOpen(true);
+                    setActiveRecent(-1);
+                  }
+                }}
+                onBlur={(event) => {
+                  const next = event.relatedTarget;
+                  if (!(next instanceof Node) || !recentContainerRef.current?.contains(next)) {
+                    setRecentOpen(false);
+                    setActiveRecent(-1);
+                  }
+                }}
+                onKeyDown={handleUrlKeyDown}
+              />
+              <button 
+                onClick={handleApplyUrl} 
+                className="glass-button px-4 py-3 flex items-center justify-center font-medium border-l border-[#00ff9d]/40"
+                aria-label="Refresh Data"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
+            </div>
+            {recentListOpen && (
+              <div className="absolute left-0 right-0 mt-2 z-50 border border-[#00ff9d]/40 p-2 font-mono shadow-[0_0_20px_rgba(0,255,157,0.15)]" style={{ backgroundColor: '#030303' }}>
+                <div className="flex items-center justify-between gap-2 px-2 py-1">
+                  <p id="recent-sources-heading" className="text-[10px] uppercase tracking-widest text-[#00ff9d]/70">Recent data sources</p>
+                  <button
+                    type="button"
+                    onClick={handleClearRecent}
+                    onMouseDown={(event) => event.preventDefault()}
+                    className="text-[10px] uppercase tracking-widest text-[#ff0080] hover:underline"
+                  >
+                    Clear all
+                  </button>
+                </div>
+                <ul
+                  id="recent-data-sources-listbox"
+                  role="listbox"
+                  aria-labelledby="recent-sources-heading"
+                  aria-describedby="recent-sources-note"
+                  className="mt-1 max-h-64 overflow-y-auto"
+                >
+                  {recentSources.map((url, index) => (
+                    <li key={url} role="presentation" className={`flex items-center gap-1 ${index === activeRecent ? 'bg-[#00ff9d]/15' : ''}`}>
+                      <button
+                        type="button"
+                        id={`recent-source-${index}`}
+                        role="option"
+                        aria-selected={index === activeRecent}
+                        onClick={() => selectRecentSource(url)}
+                        onMouseDown={(event) => event.preventDefault()}
+                        title={url}
+                        className="min-w-0 flex-1 truncate text-left px-2 py-2 text-xs text-[#00ff9d] hover:text-white"
+                      >
+                        {url}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${url}`}
+                        onClick={() => handleRemoveRecent(url)}
+                        onMouseDown={(event) => event.preventDefault()}
+                        className="shrink-0 p-2 text-[#00ff9d]/60 hover:text-[#ff0080]"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <p id="recent-sources-note" className="text-[10px] text-[#00ff9d]/50 px-2 pt-2 border-t border-[#00ff9d]/10 leading-relaxed">
+                  Stored only in this browser. Sources with a user name, password or token-like query are not saved.
+                </p>
+              </div>
+            )}
           </div>
         </div>
       </header>

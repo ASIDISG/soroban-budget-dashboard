@@ -26,6 +26,7 @@ Budget Gate is not audited and not production-ready.
   The [GitHub Action](https://github.com/BudgetGate/soroban-budget-action) writes this file when its `history-branch` input is set: each push to the default branch appends that commit's snapshot to `history.json` on the branch. For a public repository, enter `https://raw.githubusercontent.com/<owner>/<repo>/budgetgate-history/history.json` (GitHub serves it to browsers on other sites and may cache it for up to 5 minutes).
 
   Without a URL, the page shows built-in examples under a **Sample data** note. They are not measurements.
+- **Recent sources.** Successfully loaded source addresses are kept only in this browser's `localStorage` (the last 5, newest first) and offered in a keyboard-accessible list when the URL box has focus. Addresses with a user name, password or token-like query are not stored. A source can be removed, all can be cleared, and the page still works when browser storage is blocked.
 - **Charts**, per snapshot, for one function or all functions summed:
   - CPU instructions
   - Ledger bytes: read and write
