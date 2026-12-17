@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Snapshot, SnapshotFunction } from './api';
-import { comparisonRows, functionHistory, functionKey, functionSummaries, metricValue, OTHER_KEY, stackedSeries, STACK_NAMED, toChartPoints } from './metrics';
+import { comparisonRows, functionHistory, functionKey, functionSummaries, hasCpuRegression, metricValue, OTHER_KEY, stackedSeries, STACK_NAMED, toChartPoints } from './metrics';
 import type { FunctionRow, MetricKey } from './metrics';
 
 function fn(name: string, overrides: Partial<SnapshotFunction> = {}): SnapshotFunction {
@@ -123,6 +123,26 @@ describe('functionHistory', () => {
     ], 'mint');
     expect(rows[1].changePct.write_bytes).toBeNull();
     expect(rows[1].changePct.read_entries).toBeNull();
+  });
+});
+
+describe('hasCpuRegression', () => {
+  const cpu = (value: number, name = 'mint') => fn(name, { cpu_instructions: value });
+
+  const cases: { name: string; snapshots: SnapshotFunction[][]; want: boolean }[] = [
+    { name: 'no snapshots', snapshots: [], want: false },
+    { name: 'one snapshot', snapshots: [[cpu(100)]], want: false },
+    { name: 'a rise above 10%', snapshots: [[cpu(100)], [cpu(111)]], want: true },
+    { name: 'a rise of exactly 10%', snapshots: [[cpu(100)], [cpu(110)]], want: false },
+    { name: 'a fall', snapshots: [[cpu(100)], [cpu(50)]], want: false },
+    { name: 'a rise in only one of two functions', snapshots: [[cpu(100), cpu(100, 'burn')], [cpu(100), cpu(200, 'burn')]], want: true },
+    { name: 'a rise before the last two snapshots', snapshots: [[cpu(100)], [cpu(200)], [cpu(200)]], want: false },
+    { name: 'a new function', snapshots: [[cpu(100)], [cpu(100), cpu(900, 'burn')]], want: false },
+    { name: 'a name repeated in the latest snapshot', snapshots: [[cpu(100)], [cpu(100), cpu(900)]], want: false },
+    { name: 'a name repeated in the previous snapshot', snapshots: [[cpu(100), cpu(100)], [cpu(900)]], want: false },
+  ];
+  it.each(cases)('$name → $want', ({ snapshots, want }) => {
+    expect(hasCpuRegression(snapshots.map(functions => snapshot(functions)))).toBe(want);
   });
 });
 

@@ -108,6 +108,21 @@ export function functionHistory(snapshots: Snapshot[], name: string): FunctionRo
   });
 }
 
+// CPU growth between two snapshots above which the regression card alerts.
+const REGRESSION_FACTOR = 1.1;
+
+// Whether any function's CPU grew by more than 10% between the last two snapshots. A function
+// that is missing from or repeated in either one has no measurement to compare.
+export function hasCpuRegression(snapshots: Snapshot[]): boolean {
+  if (snapshots.length < 2) return false;
+  const [previous, latest] = snapshots.slice(-2);
+  return latest.functions.some(({ name }) => {
+    const now = uniqueFunction(latest, name);
+    const before = uniqueFunction(previous, name);
+    return now !== undefined && before !== undefined && now.cpu_instructions > before.cpu_instructions * REGRESSION_FACTOR;
+  });
+}
+
 // One row per function in the history: its latest measurement, and whether the latest
 // snapshot still contains it. Functions in the latest snapshot come first, in its order.
 export interface FunctionSummary {
