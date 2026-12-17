@@ -294,6 +294,141 @@ describe('Dashboard App UI Component', () => {
     });
   });
 
+  describe('comparing functions', () => {
+    const names = ['mint', 'burn', 'swap', 'deposit', 'withdraw', 'claim'];
+    const history: SnapshotHistory = {
+      snapshots: [
+        snapshot('aaaaaaa1', names.map((name, i) => fn(name, 100 * (i + 1)))),
+        snapshot('bbbbbbb2', names.filter(n => n !== 'swap').map((name, i) => fn(name, 110 * (i + 1)))),
+      ],
+    };
+    const compare = (name: string) => fireEvent.click(screen.getByRole('checkbox', { name }));
+    const chartTitles = () => screen.getAllByRole('region').map(r => r.getAttribute('aria-label')).filter(n => !/^(History of|History range|Functions|Trend alerts)/.test(n ?? ''));
+
+    it('draws one chart per metric with the selected functions, and a history table for each', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      compare('swap');
+      compare('deposit');
+      compare('mint');
+
+      expect(chartTitles()).toEqual(['CPU instructions', 'Read bytes', 'Write bytes', 'All footprint entries', 'Read-write footprint entries']);
+      expect(screen.getByText('> Comparing: swap, deposit, mint')).toBeInTheDocument();
+      expect(screen.getByLabelText(/FILTER_VECTOR/i)).toHaveValue('');
+      expect(screen.getByRole('option', { name: '3 VECTORS COMPARED' })).toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: 'Functions' })).not.toBeInTheDocument();
+      for (const name of ['swap', 'deposit', 'mint']) {
+        expect(screen.getByRole('region', { name: `History of ${name}` })).toBeInTheDocument();
+      }
+      // swap is missing from the second snapshot: a gap in its table, never a 0.
+      const swapRows = within(screen.getByRole('region', { name: 'History of swap' })).getAllByRole('row').slice(1);
+      expect(swapRows[0]).toHaveTextContent('Not in this snapshot');
+    });
+
+    it('allows at most five functions at once', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      names.slice(0, 5).forEach(compare);
+
+      expect(screen.getByRole('checkbox', { name: 'claim' })).toBeDisabled();
+      expect(screen.getByRole('checkbox', { name: 'mint' })).toBeEnabled();
+      compare('mint');
+      expect(screen.getByRole('checkbox', { name: 'claim' })).toBeEnabled();
+    });
+
+    it('goes back to one function or to all as before', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      compare('mint');
+      // One ticked function is the same view as picking it in the filter.
+      expect(screen.getByLabelText(/FILTER_VECTOR/i)).toHaveValue('mint');
+      expect(chartTitles()).toEqual(['CPU instructions', 'Ledger bytes', 'Footprint entries']);
+      compare('burn');
+      expect(chartTitles()).toHaveLength(5);
+      compare('mint');
+      expect(screen.getByLabelText(/FILTER_VECTOR/i)).toHaveValue('burn');
+      expect(screen.getByRole('region', { name: 'History of burn' })).toBeInTheDocument();
+
+      compare('mint');
+      fireEvent.change(screen.getByLabelText(/FILTER_VECTOR/i), { target: { value: 'all' } });
+      expect(chartTitles()).toEqual(['CPU instructions', 'Ledger bytes', 'Footprint entries']);
+      expect(screen.getByRole('region', { name: 'Functions' })).toBeInTheDocument();
+      expect(screen.getByRole('checkbox', { name: 'mint' })).not.toBeChecked();
+    });
+
+    it('has no compare control for a single function', async () => {
+      fetchHistory.mockResolvedValue({ snapshots: [snapshot('abc1234', [fn('mint', 100)])] });
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('stacked by function', () => {
+    const names = ['swap', 'deposit', 'withdraw', 'mint', 'burn', 'claim', 'init'];
+    const history: SnapshotHistory = {
+      snapshots: [snapshot('aaaaaaa1', names.map((name, i) => fn(name, 1000 - 100 * i)))],
+    };
+
+    it('shows a stacked chart per metric with all functions, and says what the total is', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      expect(screen.getByRole('button', { name: 'Total' })).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.queryByRole('note', { name: 'Stacked total' })).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'By function' }));
+
+      expect(screen.getByRole('button', { name: 'By function' })).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByRole('note', { name: 'Stacked total' })).toHaveTextContent('It is not the cost of one transaction.');
+      for (const title of ['CPU instructions', 'Read bytes', 'Write bytes', 'All footprint entries', 'Read-write footprint entries']) {
+        expect(screen.getByRole('region', { name: `${title} by function` })).toBeInTheDocument();
+      }
+      expect(screen.queryByRole('region', { name: 'Ledger bytes' })).not.toBeInTheDocument();
+      expect(screen.getByRole('region', { name: 'Functions' })).toBeInTheDocument();
+      // fn() builds schema 1.0 functions, which have no entry counts.
+      expect(screen.getByRole('region', { name: 'All footprint entries by function' })).toHaveTextContent('Not reported in these snapshots.');
+    });
+
+    it('lists the functions grouped as other and opens the group', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      fireEvent.click(screen.getByRole('button', { name: 'By function' }));
+
+      const cpu = screen.getByRole('region', { name: 'CPU instructions by function' });
+      expect(cpu).toHaveTextContent('Other: claim, init.');
+      const toggle = within(cpu).getByRole('button', { name: 'Show each one' });
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+      fireEvent.click(toggle);
+      expect(cpu).toHaveTextContent('Shown one by one: claim, init.');
+      expect(within(cpu).getByRole('button', { name: 'Group as other' })).toHaveAttribute('aria-expanded', 'true');
+    });
+
+    it('is only offered with all functions selected, and Total goes back to the sum', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      fireEvent.click(screen.getByRole('button', { name: 'By function' }));
+
+      fireEvent.change(screen.getByLabelText(/FILTER_VECTOR/i), { target: { value: 'mint' } });
+      expect(screen.queryByRole('button', { name: 'By function' })).not.toBeInTheDocument();
+      expect(screen.getByRole('region', { name: 'Ledger bytes' })).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText(/FILTER_VECTOR/i), { target: { value: 'all' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Total' }));
+      expect(screen.getByRole('region', { name: 'Ledger bytes' })).toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: 'CPU instructions by function' })).not.toBeInTheDocument();
+    });
+  });
+
   describe('per-function drill-down', () => {
     const history: SnapshotHistory = {
       snapshots: [
@@ -450,6 +585,36 @@ describe('Dashboard App UI Component', () => {
 
       expect(cpuSummary()).toHaveTextContent('CPU_INSTRUCTIONS: +25% at ccccccc since bbbbbbb.');
       expect(screen.getByRole('region', { name: 'CPU instructions' })).not.toHaveTextContent('is measured from');
+    });
+
+    it('zooms compared functions and measures each from its own first value; by function stays absolute', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: [
+          snapshot('aaaaaaa', [fn('mint', 0), fn('burn', 400)]),
+          snapshot('bbbbbbb', [fn('mint', 200), fn('burn', 400)]),
+          snapshot('ccccccc', [fn('mint', 250), fn('burn', 500)]),
+          snapshot('ddddddd', [fn('mint', 300), fn('burn', 800)]),
+        ],
+      });
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      fireEvent.click(screen.getByRole('checkbox', { name: 'mint' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'burn' }));
+      fireEvent.click(screen.getByRole('button', { name: '% change' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Select snapshots 2 to 3' }));
+
+      const items = within(screen.getByRole('list', { name: 'CPU instructions summary' })).getAllByRole('listitem');
+      expect(items[0]).toHaveTextContent('mint: +25% at ccccccc since bbbbbbb.');
+      expect(items[1]).toHaveTextContent('burn: +25% at ccccccc since bbbbbbb.');
+
+      fireEvent.click(screen.getByRole('checkbox', { name: 'mint' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'burn' }));
+      fireEvent.click(screen.getByRole('button', { name: 'By function' }));
+      expect(screen.queryByRole('group', { name: 'Chart values' })).not.toBeInTheDocument();
+      expect(screen.getByText('The by-function view shows absolute values only.')).toBeInTheDocument();
+      // The range still applies to the stacked charts.
+      expect(screen.getByRole('status', { name: 'Visible range' })).toHaveTextContent('Showing 2 of 4 snapshots, bbbbbbb to ccccccc.');
     });
   });
 });

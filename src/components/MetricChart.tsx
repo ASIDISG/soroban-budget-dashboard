@@ -1,22 +1,22 @@
 import { memo } from 'react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ReferenceLine } from 'recharts';
-import type { ChartPoint, MetricKey, RelativeBase } from '../metrics';
+import type { RelativeBase, SeriesRow } from '../metrics';
 
 export interface MetricSeries {
-  key: MetricKey;
+  key: string;
   name: string;
   color: string;
-  // A dashed line tells the series apart without relying on color.
-  dashed?: boolean;
+  // A dash pattern (SVG stroke-dasharray) tells the series apart without relying on color.
+  dash?: string;
 }
 
 interface MetricChartProps {
   title: string;
   unit: string;
-  data: ChartPoint[];
+  data: SeriesRow[];
   series: MetricSeries[];
   // Set in the relative view: data holds percent change, measured from each series' base.
-  bases?: Record<MetricKey, RelativeBase>;
+  bases?: Record<string, RelativeBase>;
   // Fit the vertical axis to the data instead of starting it at 0, for a section of the history.
   fitAxis?: boolean;
 }
@@ -29,8 +29,8 @@ function percent(value: number): string {
 }
 
 // A short description of each series for screen readers, since the chart itself is an image.
-function textAlternative(data: ChartPoint[], s: MetricSeries, unit: string, bases?: Record<MetricKey, RelativeBase>): string {
-  const known = data.filter(point => point[s.key] !== null);
+function textAlternative(data: SeriesRow[], s: MetricSeries, unit: string, bases?: Record<string, RelativeBase>): string {
+  const known = data.filter(point => typeof point[s.key] === 'number');
   const base = bases?.[s.key];
   if (base?.status === 'zero') return `${s.name}: every known value is 0, so no percent change can be shown.`;
   if (known.length === 0) return `${s.name}: not reported.`;
@@ -45,14 +45,14 @@ function textAlternative(data: ChartPoint[], s: MetricSeries, unit: string, base
 function MetricChart({ title, unit, data, series, bases, fitAxis }: MetricChartProps) {
   const relative = bases !== undefined;
   const reported = relative
-    ? series.some(s => bases[s.key].status !== 'unreported')
-    : data.some(point => series.some(s => point[s.key] !== null));
+    ? series.some(s => bases[s.key]?.status !== 'unreported')
+    : data.some(point => series.some(s => typeof point[s.key] === 'number'));
   const axisUnit = relative ? '% change' : unit;
   const notes = relative
     ? series.flatMap(s => {
         const base = bases[s.key];
-        if (base.status === 'ok' && base.shifted) return [`${s.name} is measured from ${base.commit}, its first known non-zero value in this range.`];
-        if (base.status === 'zero') return [`${s.name} is 0 at every known point, so it has no percent change.`];
+        if (base?.status === 'ok' && base.shifted) return [`${s.name} is measured from ${base.commit}, its first known non-zero value in this range.`];
+        if (base?.status === 'zero') return [`${s.name} is 0 at every known point, so it has no percent change.`];
         return [];
       })
     : [];
@@ -60,7 +60,10 @@ function MetricChart({ title, unit, data, series, bases, fitAxis }: MetricChartP
   return (
     <section className="p-6 bg-black/40 border-t border-[#00ff9d]/20" aria-label={title}>
       <h3 className="text-sm font-bold text-[#00ff9d] uppercase tracking-widest mb-4">
-        {title} <span className="text-[#00ff9d]/60 font-normal">({relative ? `% change since ${data[0]?.commit ?? ''}` : unit})</span>
+        {title}{' '}
+        <span className="text-[#00ff9d]/60 font-normal">
+          ({relative ? `% change since ${data[0]?.commit ?? 'the first snapshot'}` : unit})
+        </span>
       </h3>
       {reported ? (
         <>
@@ -127,7 +130,7 @@ function MetricChart({ title, unit, data, series, bases, fitAxis }: MetricChartP
                     name={s.name}
                     stroke={s.color}
                     strokeWidth={2}
-                    strokeDasharray={s.dashed ? '6 4' : undefined}
+                    strokeDasharray={s.dash}
                     dot={{ r: 4, strokeWidth: 0, fill: s.color }}
                     activeDot={{ r: 5, strokeWidth: 0, fill: s.color }}
                   />

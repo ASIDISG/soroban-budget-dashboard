@@ -108,6 +108,21 @@ export function functionHistory(snapshots: Snapshot[], name: string): FunctionRo
   });
 }
 
+// CPU growth between two snapshots above which the regression card alerts.
+const REGRESSION_FACTOR = 1.1;
+
+// Whether any function's CPU grew by more than 10% between the last two snapshots. A function
+// that is missing from or repeated in either one has no measurement to compare.
+export function hasCpuRegression(snapshots: Snapshot[]): boolean {
+  if (snapshots.length < 2) return false;
+  const [previous, latest] = snapshots.slice(-2);
+  return latest.functions.some(({ name }) => {
+    const now = uniqueFunction(latest, name);
+    const before = uniqueFunction(previous, name);
+    return now !== undefined && before !== undefined && now.cpu_instructions > before.cpu_instructions * REGRESSION_FACTOR;
+  });
+}
+
 // One row per function in the history: its latest measurement, and whether the latest
 // snapshot still contains it. Functions in the latest snapshot come first, in its order.
 export interface FunctionSummary {
@@ -134,6 +149,76 @@ export function functionSummaries(snapshots: Snapshot[]): FunctionSummary[] {
   });
 }
 
+// Chart rows keyed by series: `commit` is the x-axis label, every other key one series.
+export type SeriesRow = { commit: string; [series: string]: string | number | null };
+
+// The most functions one comparison draws; more lines than this stop being readable.
+export const MAX_COMPARED = 5;
+
+// Series keys carry a prefix so a function called `commit` cannot overwrite the x-axis label.
+export function functionKey(name: string): string {
+  return `fn:${name}`;
+}
+
+// One row per snapshot with the metric for each named function, as metricValue gives it for that
+// function alone, so a gap in one function's history stays a gap.
+export function comparisonRows(snapshots: Snapshot[], names: string[], key: MetricKey): SeriesRow[] {
+  return snapshots.map(snapshot => {
+    const row: SeriesRow = { commit: snapshot.commit_sha.substring(0, 7) };
+    for (const name of names) row[functionKey(name)] = metricValue(snapshot, name, key);
+    return row;
+  });
+}
+
+// The largest functions a stack names on its own; the rest are grouped as 'other'.
+export const STACK_NAMED = 5;
+export const OTHER_KEY = 'other';
+
+export interface StackPart {
+  key: string;
+  label: string;
+  // The functions the part adds up: one, or several for 'other'.
+  members: string[];
+}
+
+export interface StackedSeries {
+  parts: StackPart[];
+  rows: SeriesRow[];
+  // The functions that are grouped as 'other' unless the group is opened; empty when none are.
+  grouped: string[];
+}
+
+// Each function's part of metricValue(snapshot, 'all', key). A snapshot whose total is unknown is a
+// gap for every part, so the stack never shows a partial total; a function absent from a snapshot
+// has no part there. Parts are ordered by their sum over the history, largest first, so the order is
+// the same at every commit. Grouping one function alone as 'other' would hide it for nothing.
+export function stackedSeries(snapshots: Snapshot[], key: MetricKey, openOther: boolean): StackedSeries {
+  const sums = new Map<string, number>();
+  const known = snapshots.map(snapshot => metricValue(snapshot, 'all', key) !== null);
+  snapshots.forEach((snapshot, i) => {
+    if (!known[i]) return;
+    // A known total means every value in the snapshot is a number.
+    for (const fn of snapshot.functions) sums.set(fn.name, (sums.get(fn.name) ?? 0) + (valueOf(fn, key) ?? 0));
+  });
+  const ranked = [...sums.keys()].sort((a, b) => (sums.get(b) ?? 0) - (sums.get(a) ?? 0) || a.localeCompare(b));
+  const grouped = ranked.length > STACK_NAMED + 1 ? ranked.slice(STACK_NAMED) : [];
+  const named = openOther || grouped.length === 0 ? ranked : ranked.slice(0, STACK_NAMED);
+
+  const parts: StackPart[] = named.map(name => ({ key: functionKey(name), label: name, members: [name] }));
+  if (!openOther && grouped.length > 0) parts.push({ key: OTHER_KEY, label: `other (${grouped.length})`, members: grouped });
+
+  const rows = snapshots.map((snapshot, i) => {
+    const row: SeriesRow = { commit: snapshot.commit_sha.substring(0, 7) };
+    for (const part of parts) {
+      // Repeated names are each in the total, so their part adds every entry with the name.
+      const entries = known[i] ? snapshot.functions.filter(fn => part.members.includes(fn.name)) : [];
+      row[part.key] = entries.length > 0 ? entries.reduce((total, fn) => total + (valueOf(fn, key) ?? 0), 0) : null;
+    }
+    return row;
+  });
+  return { parts, rows, grouped };
+}
+
 // Where a series' percentage change is measured from in the relative view.
 export type RelativeBase =
   // The first known, non-zero value. shifted: it is not in the first point given.
@@ -143,15 +228,15 @@ export type RelativeBase =
   // No known value at all.
   | { status: 'unreported' };
 
-// Each metric as percent change since its first known, non-zero value in points. Points
+// Each series in keys as percent change since its first known, non-zero value in points. Points
 // before that value, and unknown values, stay null: an unknown value never becomes 0%.
-export function toRelativePoints(points: ChartPoint[]): { points: ChartPoint[]; bases: Record<MetricKey, RelativeBase> } {
+export function toRelativePoints(points: SeriesRow[], keys: readonly string[]): { points: SeriesRow[]; bases: Record<string, RelativeBase> } {
   const relative = points.map(point => ({ ...point }));
-  const bases = {} as Record<MetricKey, RelativeBase>;
-  for (const key of METRIC_KEYS) {
-    const index = points.findIndex(point => point[key] !== null && point[key] !== 0);
+  const bases: Record<string, RelativeBase> = {};
+  for (const key of keys) {
+    const index = points.findIndex(point => typeof point[key] === 'number' && point[key] !== 0);
     if (index === -1) {
-      bases[key] = { status: points.some(point => point[key] !== null) ? 'zero' : 'unreported' };
+      bases[key] = { status: points.some(point => typeof point[key] === 'number') ? 'zero' : 'unreported' };
       relative.forEach(point => { point[key] = null; });
       continue;
     }
@@ -159,7 +244,7 @@ export function toRelativePoints(points: ChartPoint[]): { points: ChartPoint[]; 
     bases[key] = { status: 'ok', commit: points[index].commit, shifted: index > 0 };
     relative.forEach((point, i) => {
       const value = points[i][key];
-      point[key] = i < index || value === null ? null : ((value - base) / base) * 100;
+      point[key] = i < index || typeof value !== 'number' ? null : ((value - base) / base) * 100;
     });
   }
   return { points: relative, bases };
