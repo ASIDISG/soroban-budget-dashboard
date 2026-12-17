@@ -6,6 +6,7 @@ import { functionHistory, functionSummaries, toChartPoints, uniqueFunction } fro
 import MetricChart from '../components/MetricChart';
 import { FunctionHistoryTable, FunctionsTable } from '../components/FunctionTables';
 import TrendAlerts from '../components/TrendAlerts';
+import SingleSnapshotGuide from '../components/SingleSnapshotGuide';
 import { capRuleApplies, findTrends } from '../trends';
 import type { MetricSeries } from '../components/MetricChart';
 import '../App.css';
@@ -87,7 +88,7 @@ function Dashboard() {
   const previousSnapshot = history?.snapshots[history.snapshots.length - 2];
   
   const regressionStatus = useMemo(() => {
-    if (!latestSnapshot || !previousSnapshot) return 'Clear';
+    if (!latestSnapshot || !previousSnapshot) return 'Not enough snapshots';
     let hasRegression = false;
     latestSnapshot.functions.forEach(entry => {
       const f = uniqueFunction(latestSnapshot, entry.name);
@@ -98,6 +99,7 @@ function Dashboard() {
     });
     return hasRegression ? 'Regression Detected' : 'Clear';
   }, [latestSnapshot, previousSnapshot]);
+  const hasComparison = history ? history.snapshots.length >= 2 : false;
 
   return (
     <div className="min-h-screen p-4 md:p-8 relative z-10 selection:bg-[#00ff9d] selection:text-black">
@@ -184,6 +186,8 @@ function Dashboard() {
               </div>
             )}
 
+            {history.snapshots.length === 1 && latestSnapshot && <SingleSnapshotGuide snapshot={latestSnapshot} />}
+
             {fetchInfo && (
               <p role="status" aria-label="Fetch time" className="text-[10px] text-[#00ff9d]/60 uppercase mb-4 flex items-center gap-2">
                 <Clock className="w-3 h-3 shrink-0" />
@@ -219,26 +223,36 @@ function Dashboard() {
                   <Database className="w-5 h-5" />
                   <h3 className="font-bold text-xs tracking-widest uppercase">SYS.LATEST_COMMIT</h3>
                 </div>
-                <p className="text-3xl font-bold text-white tracking-tight mb-1">{latestSnapshot?.commit_sha.substring(0, 7)}</p>
+                <p className="text-3xl font-bold text-white tracking-tight mb-1">
+                  {latestSnapshot?.commit_sha ? latestSnapshot.commit_sha.substring(0, 7) : 'not recorded'}
+                </p>
                 <p className="text-[10px] text-[#00ff9d]/50 uppercase mt-1">Most recent code snapshot analyzed.</p>
-                <p className="text-xs text-[#00ff9d]/60 mt-2 uppercase">GEN_TIME: {new Date(latestSnapshot?.generated_at || '').toLocaleString()}</p>
+                <p className="text-xs text-[#00ff9d]/60 mt-2 uppercase">GEN_TIME: {latestSnapshot?.generated_at ? new Date(latestSnapshot.generated_at).toLocaleString() : 'not recorded'}</p>
               </div>
 
-              <div className={`glass-panel p-6 flex items-center justify-between relative overflow-hidden group transition-all duration-300 ${regressionStatus === 'Clear' ? 'border-[#00ff9d]/40 shadow-[0_0_15px_rgba(0,255,157,0.1)]' : 'border-[#ff0080] shadow-[0_0_30px_rgba(255,0,128,0.3)] bg-[#ff0080]/5'}`}>
+              <div className={`glass-panel p-6 flex items-center justify-between relative overflow-hidden group transition-all duration-300 ${
+                !hasComparison
+                  ? 'border-[#00ff9d]/30'
+                  : regressionStatus === 'Clear'
+                    ? 'border-[#00ff9d]/40 shadow-[0_0_15px_rgba(0,255,157,0.1)]'
+                    : 'border-[#ff0080] shadow-[0_0_30px_rgba(255,0,128,0.3)] bg-[#ff0080]/5'
+              }`}>
                 <div className="relative z-10 flex flex-col justify-center">
-                  <div className={`flex items-center gap-3 mb-3 ${regressionStatus === 'Clear' ? 'text-[#00ff9d]' : 'text-[#ff0080]'}`}>
+                  <div className={`flex items-center gap-3 mb-3 ${!hasComparison ? 'text-[#00ff9d]/70' : regressionStatus === 'Clear' ? 'text-[#00ff9d]' : 'text-[#ff0080]'}`}>
                     <Activity className="w-5 h-5" />
                     <h3 className="font-bold text-xs tracking-widest uppercase">SYS.REGRESSION_STATE</h3>
                   </div>
-                  <p className={`text-xl font-bold tracking-widest uppercase mb-1 ${regressionStatus === 'Clear' ? 'text-[#00ff9d]' : 'text-[#ff0080] animate-pulse'}`}>
+                  <p className={`text-xl font-bold tracking-widest uppercase mb-1 ${!hasComparison ? 'text-[#00ff9d]/70' : regressionStatus === 'Clear' ? 'text-[#00ff9d]' : 'text-[#ff0080] animate-pulse'}`}>
                     {regressionStatus}
                   </p>
-                  <p className={`text-[10px] uppercase mt-1 ${regressionStatus === 'Clear' ? 'text-[#00ff9d]/50' : 'text-[#ff0080]/60'}`}>
-                    Monitors resource usage spikes {'>'}10%.
+                  <p className={`text-[10px] uppercase mt-1 ${!hasComparison ? 'text-[#00ff9d]/50' : regressionStatus === 'Clear' ? 'text-[#00ff9d]/50' : 'text-[#ff0080]/60'}`}>
+                    {hasComparison ? 'Monitors resource usage spikes >10%.' : 'Needs two snapshots to compare for CPU spikes >10%.'}
                   </p>
                 </div>
                 <div className="relative z-10">
-                  {regressionStatus === 'Clear' ? (
+                  {!hasComparison ? (
+                    <Info className="w-12 h-12 text-[#00ff9d]/30" />
+                  ) : regressionStatus === 'Clear' ? (
                     <CheckCircle2 className="w-12 h-12 text-[#00ff9d]/40" />
                   ) : (
                     <AlertTriangle className="w-12 h-12 text-[#ff0080]/70" />
@@ -256,7 +270,7 @@ function Dashboard() {
               </div>
             </div>
 
-            <TrendAlerts trends={trends} capRuleApplies={capRuleUsable} onSelect={setSelectedFunction} />
+            <TrendAlerts trends={trends} capRuleApplies={capRuleUsable} snapshotCount={history.snapshots.length} onSelect={setSelectedFunction} />
 
             {/* Charts Section */}
             <div className="glass-panel overflow-hidden">

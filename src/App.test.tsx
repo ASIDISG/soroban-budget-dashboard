@@ -102,7 +102,7 @@ describe('Dashboard App UI Component', () => {
     expect(await screen.findByText('NO_DATA_STREAM')).toBeInTheDocument();
   });
 
-  it('renders the loaded history and its function filter', async () => {
+  it('renders a one-snapshot history as a single snapshot with its guide', async () => {
     const history: SnapshotHistory = {
       snapshots: [snapshot('abc1234', [fn('mint', 100), fn('burn', 200)])],
     };
@@ -112,7 +112,11 @@ describe('Dashboard App UI Component', () => {
 
     expect(await screen.findByText('RESOURCE_TELEMETRY')).toBeInTheDocument();
     expect(screen.getByText('SYS.REGRESSION_STATE')).toBeInTheDocument();
-    expect(screen.getByText('Clear')).toBeInTheDocument();
+    expect(screen.getByText('Not enough snapshots')).toBeInTheDocument();
+    expect(screen.queryByText('Clear')).not.toBeInTheDocument();
+    expect(screen.getByText(/Needs two snapshots to compare/)).toBeInTheDocument();
+    expect(screen.getByRole('note', { name: 'Single snapshot' })).toHaveTextContent('one measurement, not a history');
+    expect(screen.getByRole('note', { name: 'Single snapshot' })).toHaveTextContent('history-branch');
     expect(screen.getByText('SYS.LATEST_COMMIT').parentElement?.parentElement).toHaveTextContent('abc1234');
 
     const select = screen.getByLabelText(/FILTER_VECTOR/i);
@@ -122,6 +126,20 @@ describe('Dashboard App UI Component', () => {
     expect(screen.getByRole('option', { name: /burn/ })).toBeInTheDocument();
 
     expect(screen.getByText('Active')).toBeInTheDocument();
+  });
+
+  it('drops the single-snapshot guide and shows Clear once there is a history', async () => {
+    fetchHistory.mockResolvedValue({
+      snapshots: [
+        snapshot('aaaaaaa', [fn('mint', 100)]),
+        snapshot('bbbbbbb', [fn('mint', 100)]),
+      ],
+    });
+    render(<App />);
+
+    expect(await screen.findByText('Clear')).toBeInTheDocument();
+    expect(screen.queryByRole('note', { name: 'Single snapshot' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Not enough snapshots')).not.toBeInTheDocument();
   });
 
   it('labels the built-in history as sample data, with no demo button or sync badge', async () => {
@@ -273,12 +291,27 @@ describe('Dashboard App UI Component', () => {
     });
 
     it('says when nothing is trending and when the cap rule has too little data', async () => {
-      fetchHistory.mockResolvedValue({ snapshots: [snapshot('abc1234', [fn('mint', 100)])] });
+      fetchHistory.mockResolvedValue({
+        snapshots: [
+          snapshot('aaaaaaa', [fn('mint', 100)]),
+          snapshot('bbbbbbb', [fn('mint', 100)]),
+        ],
+      });
       render(<App />);
 
       const alerts = await screen.findByRole('region', { name: 'Trend alerts' });
       expect(alerts).toHaveTextContent('No function is trending toward a cap or creeping up.');
       expect(alerts).toHaveTextContent('The cap rule needs 5 measurements with a network-cap figure, which no function has here.');
+    });
+
+    it('says a single snapshot is too little to compare', async () => {
+      fetchHistory.mockResolvedValue({ snapshots: [snapshot('abc1234', [fn('mint', 100)])] });
+      render(<App />);
+
+      const alerts = await screen.findByRole('region', { name: 'Trend alerts' });
+      expect(alerts).toHaveTextContent('Trend alerts need at least two snapshots to compare. This data source has one.');
+      expect(alerts).not.toHaveTextContent('No function is trending');
+      expect(alerts).not.toHaveTextContent('The cap rule needs');
     });
   });
 
@@ -342,6 +375,7 @@ describe('Dashboard App UI Component', () => {
 
       const row = within(await screen.findByRole('region', { name: 'Functions' })).getAllByRole('row')[1];
       expect(row).toHaveTextContent('mintnot recorded');
+      expect(screen.getByText('SYS.LATEST_COMMIT').parentElement?.parentElement).toHaveTextContent('not recorded');
     });
   });
 });

@@ -19,21 +19,48 @@ function snapshot(version: unknown, extra: Record<string, unknown> = {}) {
 
 describe('parseHistory', () => {
   it.each([
-    { name: 'accepts schema 1.0', data: { snapshots: [snapshot('1.0')] } },
-    { name: 'accepts schema 2.0', data: { snapshots: [snapshot('2.0')] } },
+    { name: 'accepts a history with schema 1.0', data: { snapshots: [snapshot('1.0')] } },
+    { name: 'accepts a history with schema 2.0', data: { snapshots: [snapshot('2.0')] } },
     { name: 'accepts an empty history', data: { snapshots: [] } },
   ])('$name', ({ data }) => {
     expect(parseHistory(data)).toBe(data);
   });
 
   it.each([
-    { name: 'rejects a non-object', data: [], error: /expected an object with a "snapshots" array/ },
+    { name: 'a schema 1.0 snapshot', version: '1.0' },
+    { name: 'a schema 2.0 snapshot', version: '2.0' },
+  ])('accepts $name as a one-entry history', ({ version }) => {
+    const single = snapshot(version);
+    expect(parseHistory(single)).toEqual({ snapshots: [single] });
+  });
+
+  it('accepts a list of snapshots and orders it by generated_at', () => {
+    const later = snapshot('2.0', { generated_at: '2026-10-27T14:07:44Z', commit_sha: 'later' });
+    const earlier = snapshot('2.0', { generated_at: '2026-10-27T14:07:42Z', commit_sha: 'earlier' });
+    const undated = snapshot('1.0', { generated_at: '', commit_sha: 'undated' });
+
+    const parsed = parseHistory([later, undated, earlier]);
+
+    expect(parsed.snapshots.map(s => s.commit_sha)).toEqual(['undated', 'earlier', 'later']);
+  });
+
+  it('accepts an empty list as an empty history', () => {
+    expect(parseHistory([])).toEqual({ snapshots: [] });
+  });
+
+  it.each([
+    { name: 'rejects a non-history object', data: { foo: 1 }, error: /expected an object with a "snapshots" array, a single snapshot, or a list of snapshots/ },
     { name: 'rejects a missing snapshots array', data: { snapshots: {} }, error: /expected an object with a "snapshots" array/ },
-    { name: 'rejects a snapshot that is not an object', data: { snapshots: ['x'] }, error: /^Snapshot 1 is not an object/ },
-    { name: 'rejects a missing schema_version', data: { snapshots: [snapshot(undefined)] }, error: /^Snapshot 1 \(commit abcdef0\) has no schema_version\. Supported versions: 1\.0, 2\.0\./ },
+    { name: 'rejects a snapshot that is not an object in a history', data: { snapshots: ['x'] }, error: /^Snapshot 1 is not an object/ },
+    { name: 'rejects a snapshot that is not an object in a single snapshot list', data: ['x'], error: /^Snapshot 1 is not an object/ },
+    { name: 'rejects a missing schema_version in a history', data: { snapshots: [snapshot(undefined)] }, error: /^Snapshot 1 \(commit abcdef0\) has no schema_version\. Supported versions: 1\.0, 2\.0\./ },
+    { name: 'rejects a missing schema_version in a single snapshot', data: snapshot(undefined), error: /^Snapshot 1 \(commit abcdef0\) has no schema_version/ },
     { name: 'rejects a numeric schema_version', data: { snapshots: [snapshot(2)] }, error: /has no schema_version/ },
-    { name: 'rejects an unknown schema_version', data: { snapshots: [snapshot('2.0'), snapshot('3.0')] }, error: /^Snapshot 2 \(commit abcdef0\) has schema_version "3\.0", which this dashboard does not support/ },
-    { name: 'rejects a missing functions array', data: { snapshots: [snapshot('2.0', { functions: null })] }, error: /has no "functions" array/ },
+    { name: 'rejects an unknown schema_version in a history', data: { snapshots: [snapshot('2.0'), snapshot('3.0')] }, error: /^Snapshot 2 \(commit abcdef0\) has schema_version "3\.0", which this dashboard does not support/ },
+    { name: 'rejects an unknown schema_version in a single snapshot', data: snapshot('3.0'), error: /^Snapshot 1 \(commit abcdef0\) has schema_version "3\.0", which this dashboard does not support/ },
+    { name: 'rejects an unknown schema_version in a list', data: [snapshot('2.0'), snapshot('3.0')], error: /^Snapshot 2 \(commit abcdef0\) has schema_version "3\.0", which this dashboard does not support/ },
+    { name: 'rejects a missing functions array in a history', data: { snapshots: [snapshot('2.0', { functions: null })] }, error: /has no "functions" array/ },
+    { name: 'rejects a missing functions array in a single snapshot', data: snapshot('2.0', { functions: null }), error: /has no "functions" array/ },
   ])('$name', ({ data, error }) => {
     expect(() => parseHistory(data)).toThrow(error);
   });
@@ -98,20 +125,36 @@ describe('fetchSnapshotHistory', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<!DOCTYPE html><html></html>')));
 
     await expect(fetchSnapshotHistory('https://example.test/')).rejects.toThrow(
-      'The data source did not return JSON. Check that the URL points to a history.json file.');
+      'The data source did not return JSON. Check that the URL points to a history or snapshot JSON file.');
   });
 
   it('says plainly when a GitHub file is not JSON', async () => {
     getContent.mockResolvedValue({ data: '# README', headers: {} });
 
     await expect(fetchSnapshotHistory('github://owner/repo/main/README.md')).rejects.toThrow(
-      'The data source did not return JSON. Check that the URL points to a history.json file.');
+      'The data source did not return JSON. Check that the URL points to a history or snapshot JSON file.');
   });
 
   it('rejects a fetched history with an unknown schema_version', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ snapshots: [snapshot('3.0')] }))));
 
     await expect(fetchSnapshotHistory('https://example.test/history.json')).rejects.toThrow(/schema_version "3\.0"/);
+  });
+
+  it('loads a single snapshot as a one-entry history', async () => {
+    const single = snapshot('2.0');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(single))));
+
+    await expect(fetchSnapshotHistory('https://example.test/snapshot.json')).resolves.toEqual({ snapshots: [single] });
+  });
+
+  it('loads a list of snapshots ordered by generated_at', async () => {
+    const later = snapshot('2.0', { generated_at: '2026-10-27T14:07:44Z', commit_sha: 'bbbbbbb' });
+    const earlier = snapshot('2.0', { generated_at: '2026-10-27T14:07:42Z', commit_sha: 'aaaaaaa' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify([later, earlier]))));
+
+    const history = await fetchSnapshotHistory('https://example.test/snapshots.json');
+    expect(history.snapshots.map(s => s.commit_sha)).toEqual(['aaaaaaa', 'bbbbbbb']);
   });
 
   it('turns a rate-limited GitHub request into a RateLimitError', async () => {
