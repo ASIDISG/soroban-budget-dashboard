@@ -343,5 +343,49 @@ describe('Dashboard App UI Component', () => {
       const row = within(await screen.findByRole('region', { name: 'Functions' })).getAllByRole('row')[1];
       expect(row).toHaveTextContent('mintnot recorded');
     });
+
+    it('shows top movers with absolute and relative change and opens history on click', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: [
+          snapshot('aaaaaaa', [fn('mint', 100), fn('burn', 200)]),
+          snapshot('bbbbbbb', [fn('mint', 150), fn('burn', 150), fn('new_fn', 300)]),
+        ],
+      });
+      render(<App />);
+
+      const movers = await screen.findByRole('region', { name: 'Top movers' });
+      expect(within(movers).getByText('+50')).toBeInTheDocument();
+      expect(within(movers).getByText('(+50%)')).toBeInTheDocument();
+      expect(within(movers).getByText('-50')).toBeInTheDocument();
+      expect(within(movers).getByText('(-25%)')).toBeInTheDocument();
+      expect(within(movers).getByText(/1 function without a comparable earlier value excluded/i)).toBeInTheDocument();
+
+      fireEvent.click(within(movers).getByRole('button', { name: 'Show history of mint' }));
+      expect(screen.getByRole('region', { name: 'History of mint' })).toBeInTheDocument();
+    });
+
+    it('shows added/removed functions, possible renames, and explains an empty list', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: [
+          snapshot('aaaaaaa', [{ ...fn('old_fn', 100), fixture_id: 'shared_fix' }]),
+          snapshot('bbbbbbb', [{ ...fn('new_fn', 100), fixture_id: 'shared_fix' }]),
+        ],
+      });
+      render(<App />);
+
+      const changes = await screen.findByRole('region', { name: 'Function changes' });
+      expect(within(changes).getByText('Commit bbbbbbb')).toBeInTheDocument();
+      expect(within(changes).getByText('new_fn')).toBeInTheDocument();
+      expect(within(changes).getByText('old_fn')).toBeInTheDocument();
+      expect(within(changes).getByText(/Possible rename: old_fn → new_fn \(fixture shared_fix\)/)).toBeInTheDocument();
+    });
+
+    it('explains when no functions were added or removed', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+
+      const changes = await screen.findByRole('region', { name: 'Function changes' });
+      expect(within(changes).getByText('No functions were added or removed across the recorded commits.')).toBeInTheDocument();
+    });
   });
 });

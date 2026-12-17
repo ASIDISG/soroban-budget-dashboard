@@ -148,3 +148,162 @@ export function functionSummaries(snapshots: Snapshot[]): FunctionSummary[] {
     return { name, latest, inLatestSnapshot: latestNames.has(name) };
   });
 }
+
+export type MoverPeriod = 'last' | 'last10' | 'all';
+
+export interface FunctionMover {
+  name: string;
+  before: number;
+  after: number;
+  delta: number;
+  pctChange: number | null;
+}
+
+export interface TopMoversResult {
+  rises: FunctionMover[];
+  falls: FunctionMover[];
+  excludedCount: number;
+}
+
+/**
+ * Computes the largest rises and falls for a metric over the chosen period.
+ * Functions without a comparable earlier value (or missing from the latest snapshot)
+ * are excluded and counted in `excludedCount`.
+ */
+export function topMovers(
+  snapshots: Snapshot[],
+  metric: MetricKey,
+  period: MoverPeriod,
+  limit = 5
+): TopMoversResult {
+  const allNames = new Set<string>();
+  for (const s of snapshots) {
+    for (const f of s.functions) allNames.add(f.name);
+  }
+  if (snapshots.length < 2) {
+    return { rises: [], falls: [], excludedCount: allNames.size };
+  }
+
+  const window = period === 'last' ? snapshots.slice(-2) : period === 'last10' ? snapshots.slice(-10) : snapshots;
+  const latest = window[window.length - 1];
+  const earlier = window.slice(0, -1);
+
+  const comparables: FunctionMover[] = [];
+  let excludedCount = 0;
+
+  for (const name of allNames) {
+    const afterFn = uniqueFunction(latest, name);
+    const after = afterFn ? valueOf(afterFn, metric) : null;
+    if (after === null) {
+      excludedCount++;
+      continue;
+    }
+
+    let before: number | null = null;
+    for (const s of earlier) {
+      const fn = uniqueFunction(s, name);
+      const val = fn ? valueOf(fn, metric) : null;
+      if (val !== null) {
+        before = val;
+        break;
+      }
+    }
+
+    if (before === null) {
+      excludedCount++;
+      continue;
+    }
+
+    const delta = after - before;
+    const pctChange = before !== 0 ? (delta / before) * 100 : null;
+    comparables.push({ name, before, after, delta, pctChange });
+  }
+
+  const rises = comparables
+    .filter(m => m.delta > 0)
+    .sort((a, b) => b.delta - a.delta || a.name.localeCompare(b.name))
+    .slice(0, limit);
+
+  const falls = comparables
+    .filter(m => m.delta < 0)
+    .sort((a, b) => a.delta - b.delta || a.name.localeCompare(b.name))
+    .slice(0, limit);
+
+  return { rises, falls, excludedCount };
+}
+
+export interface PossibleRename {
+  from: string;
+  to: string;
+  fixtureId: string;
+}
+
+export interface FunctionChangeEvent {
+  commit: string;
+  generatedAt: string;
+  added: string[];
+  removed: string[];
+  renames: PossibleRename[];
+}
+
+function uniqueNamesWithFixture(snapshot: Snapshot): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const fn of snapshot.functions) {
+    if (!map.has(fn.name)) map.set(fn.name, fn.fixture_id);
+  }
+  return map;
+}
+
+function groupByFixture(names: string[], fixtureOf: Map<string, string>): Map<string, string[]> {
+  const grouped = new Map<string, string[]>();
+  for (const name of names) {
+    const fixtureId = fixtureOf.get(name) ?? '';
+    if (!fixtureId) continue;
+    const list = grouped.get(fixtureId) ?? [];
+    list.push(name);
+    grouped.set(fixtureId, list);
+  }
+  return grouped;
+}
+
+/**
+ * Lists each commit (after the first snapshot) where the set of functions changed,
+ * including possible renames when one removed and one added function share a fixture_id.
+ */
+export function functionChanges(snapshots: Snapshot[]): FunctionChangeEvent[] {
+  if (snapshots.length < 2) return [];
+
+  const events: FunctionChangeEvent[] = [];
+  for (let i = 1; i < snapshots.length; i++) {
+    const prev = snapshots[i - 1];
+    const curr = snapshots[i];
+    const prevMap = uniqueNamesWithFixture(prev);
+    const currMap = uniqueNamesWithFixture(curr);
+
+    const added = Array.from(currMap.keys()).filter(name => !prevMap.has(name));
+    const removed = Array.from(prevMap.keys()).filter(name => !currMap.has(name));
+
+    if (added.length === 0 && removed.length === 0) continue;
+
+    const removedByFixture = groupByFixture(removed, prevMap);
+    const addedByFixture = groupByFixture(added, currMap);
+    const renames: PossibleRename[] = [];
+
+    for (const [fixtureId, removedNames] of removedByFixture) {
+      const addedNames = addedByFixture.get(fixtureId);
+      if (removedNames.length === 1 && addedNames && addedNames.length === 1) {
+        renames.push({ from: removedNames[0], to: addedNames[0], fixtureId });
+      }
+    }
+
+    events.push({
+      commit: curr.commit_sha.substring(0, 7),
+      generatedAt: curr.generated_at,
+      added,
+      removed,
+      renames,
+    });
+  }
+
+  return events;
+}
