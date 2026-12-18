@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import ErrorBoundary, { sanitizeTechnicalDetails } from './ErrorBoundary';
+import ErrorBoundary from './ErrorBoundary';
+import { sanitizeTechnicalDetails } from '../errorDetails';
 
 function Boom({ message }: { message: string }): never {
   throw new Error(message);

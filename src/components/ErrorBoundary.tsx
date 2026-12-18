@@ -1,19 +1,9 @@
 import { Component, createRef } from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
 import { AlertTriangle, Copy, ExternalLink, RefreshCw } from 'lucide-react';
+import { isChunkLoadError, sanitizeTechnicalDetails } from '../errorDetails';
 
 const REPORT_ISSUE_URL = 'https://github.com/BudgetGate/soroban-budget-dashboard/issues/new';
-
-const CHUNK_ERROR_RE = /ChunkLoadError|Loading chunk|Failed to fetch dynamically imported module|Importing a module script failed/i;
-const URL_RE = /(?:https?|github):\/\/[^\s"'`<>)]+/gi;
-
-export function isChunkLoadError(error: Error): boolean {
-  return CHUNK_ERROR_RE.test(`${error.name} ${error.message}`);
-}
-
-export function sanitizeTechnicalDetails(text: string): string {
-  return text.replace(URL_RE, '[redacted-url]');
-}
 
 function formatDetails(error: Error, componentStack: string): string {
   const parts = [`${error.name}: ${error.message}`];
@@ -36,6 +26,8 @@ export interface ErrorBoundaryProps {
 
 interface ErrorBoundaryState {
   error: Error | null;
+  // The resetKey the current error belongs to; a new key clears the error.
+  resetKey: unknown;
   componentStack: string;
   copied: boolean;
 }
@@ -45,9 +37,15 @@ export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBo
 
   state: ErrorBoundaryState = {
     error: null,
+    resetKey: this.props.resetKey,
     componentStack: '',
     copied: false,
   };
+
+  static getDerivedStateFromProps(props: ErrorBoundaryProps, state: ErrorBoundaryState): Partial<ErrorBoundaryState> | null {
+    if (props.resetKey === state.resetKey) return null;
+    return { resetKey: props.resetKey, error: null, componentStack: '', copied: false };
+  }
 
   static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
     return { error, copied: false };
@@ -78,11 +76,7 @@ export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBo
     }
   }
 
-  componentDidUpdate(prevProps: ErrorBoundaryProps, prevState: ErrorBoundaryState): void {
-    if (prevProps.resetKey !== this.props.resetKey && this.state.error !== null) {
-      this.setState({ error: null, componentStack: '', copied: false });
-      return;
-    }
+  componentDidUpdate(_prevProps: ErrorBoundaryProps, prevState: ErrorBoundaryState): void {
     if (prevState.error === null && this.state.error !== null) {
       this.alertRef.current?.focus();
     }
