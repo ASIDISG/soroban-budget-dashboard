@@ -969,3 +969,114 @@ describe('Dashboard App UI Component', () => {
     });
   });
 });
+
+describe('copying tables', () => {
+  const writeText = vi.fn();
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.localStorage.clear();
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'clipboard');
+  });
+
+  const twoCommits = () => ({
+    snapshots: [
+      snapshot('c000001', [fn('mint', 1000), fn('token_burn', 500)]),
+      snapshot('c000002', [fn('mint', 1100), fn('token_burn', 500)]),
+    ],
+  });
+
+  it('copies the Functions table as Markdown and announces it', async () => {
+    writeText.mockResolvedValue(undefined);
+    fetchHistory.mockResolvedValue(twoCommits());
+    render(<App />);
+
+    const table = await screen.findByRole('region', { name: 'Functions' });
+    fireEvent.click(within(table).getByRole('button', { name: 'Copy the All functions table as Markdown' }));
+
+    expect(await within(table).findByRole('status')).toHaveTextContent('Copied as Markdown.');
+    const text = writeText.mock.calls[0][0] as string;
+    expect(text.split('\n').slice(0, 3)).toEqual([
+      '**All functions**',
+      '',
+      'Source: built-in sample data (example numbers, not measurements), testnet, latest commit c000002, generated 2026-08-01T12:00:00Z.',
+    ]);
+    expect(text).toContain('| mint | c000002 | 1,100 +10% |');
+    expect(text).toContain('| token\\_burn | c000002 | 500 ±0% |');
+  });
+
+  it('copies CSV and plain text from the same rows', async () => {
+    writeText.mockResolvedValue(undefined);
+    fetchHistory.mockResolvedValue(twoCommits());
+    render(<App />);
+
+    const table = await screen.findByRole('region', { name: 'Functions' });
+    fireEvent.click(within(table).getByRole('button', { name: 'Copy the All functions table as CSV' }));
+    expect(await within(table).findByRole('status')).toHaveTextContent('Copied as CSV.');
+    expect((writeText.mock.calls[0][0] as string).split('\r\n')[1]).toBe('mint,c000002,1100,+10%,0,,0,,not reported,,not reported,,not recorded');
+
+    fireEvent.click(within(table).getByRole('button', { name: 'Copy the All functions table as plain text' }));
+    await waitFor(() => expect(within(table).getByRole('status')).toHaveTextContent('Copied as Text.'));
+    expect(writeText.mock.calls[1][0] as string).toMatch(/^All functions\nSource: built-in sample data/);
+  });
+
+  it('gives the text to copy by hand when the clipboard is blocked', async () => {
+    writeText.mockRejectedValue(new DOMException('denied', 'NotAllowedError'));
+    fetchHistory.mockResolvedValue(twoCommits());
+    render(<App />);
+
+    const table = await screen.findByRole('region', { name: 'Functions' });
+    fireEvent.click(within(table).getByRole('button', { name: 'Copy the All functions table as Markdown' }));
+
+    expect(await within(table).findByRole('status')).toHaveTextContent('The clipboard is blocked here. Select the Markdown text below and copy it by hand.');
+    const box = within(table).getByRole('textbox', { name: 'Markdown text to copy' });
+    expect((box as HTMLTextAreaElement).value).toMatch(/^\*\*All functions\*\*/);
+  });
+
+  it('works without a Clipboard API at all', async () => {
+    Reflect.deleteProperty(navigator, 'clipboard');
+    fetchHistory.mockResolvedValue(twoCommits());
+    render(<App />);
+
+    const table = await screen.findByRole('region', { name: 'Functions' });
+    fireEvent.click(within(table).getByRole('button', { name: 'Copy the All functions table as CSV' }));
+    expect(await within(table).findByRole('status')).toHaveTextContent('The clipboard is blocked here.');
+    expect(within(table).getByRole('textbox', { name: 'CSV text to copy' })).toBeInTheDocument();
+  });
+
+  it('copies only the rows of one group when grouping is on', async () => {
+    writeText.mockResolvedValue(undefined);
+    fetchHistory.mockResolvedValue(twoCommits());
+    render(<App />);
+
+    const table = await screen.findByRole('region', { name: 'Functions' });
+    fireEvent.change(within(table).getByLabelText('Group by contract'), { target: { value: '_' } });
+    fireEvent.click(within(table).getByRole('button', { name: 'Copy the Functions in token table as Markdown' }));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const text = writeText.mock.calls[0][0] as string;
+    expect(text.startsWith('**Functions in token**')).toBe(true);
+    expect(text).toContain('token\\_burn');
+    expect(text).not.toContain('| mint |');
+  });
+
+  it('copies a function\'s history with a one-sentence summary above it', async () => {
+    writeText.mockResolvedValue(undefined);
+    fetchHistory.mockResolvedValue(twoCommits());
+    render(<App />);
+
+    const table = await screen.findByRole('region', { name: 'Functions' });
+    fireEvent.click(within(table).getByRole('button', { name: 'Show history of mint' }));
+    const history = screen.getByRole('region', { name: 'History of mint' });
+    fireEvent.click(within(history).getByRole('button', { name: 'Copy the History of mint table as Markdown' }));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const lines = (writeText.mock.calls[0][0] as string).split('\n');
+    expect(lines[0]).toBe('**History of mint**');
+    expect(lines[4]).toBe('mint was measured in 2 of 2 snapshots: CPU instructions went from 1,000 at c000001 to 1,100 at c000002 (+10%).');
+    expect(lines[8].startsWith('| c000002 |')).toBe(true);
+    expect(lines[9].startsWith('| c000001 |')).toBe(true);
+  });
+});

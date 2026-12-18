@@ -2,14 +2,15 @@ import { memo, useMemo, useState } from 'react';
 import { ArrowLeft, ChevronRight, ListTree, History } from 'lucide-react';
 import { groupFunctionSummaries } from '../metrics';
 import type { FunctionGroup, FunctionGroupSeparator, FunctionRow, FunctionSummary, MetricKey } from '../metrics';
+import {
+  METRIC_COLUMNS, NOT_IN_LATEST, NOT_IN_SNAPSHOT, REPEATED_NOTE,
+  formatCap, formatChange, formatCommit, formatGenerated, formatValue,
+  functionsTable, historyTable, toCsv, toMarkdown, toPlainText,
+} from '../tableExport';
+import type { ExportContext, ExportTable } from '../tableExport';
+import CopyActions from './CopyActions';
 
-const COLUMNS: { key: MetricKey; label: string }[] = [
-  { key: 'cpu_instructions', label: 'CPU instructions' },
-  { key: 'read_bytes', label: 'Read bytes' },
-  { key: 'write_bytes', label: 'Write bytes' },
-  { key: 'read_entries', label: 'All entries' },
-  { key: 'write_entries', label: 'Read-write entries' },
-];
+const COLUMNS = METRIC_COLUMNS;
 
 const GROUPING_OPTIONS: { value: '' | FunctionGroupSeparator; label: string }[] = [
   { value: '', label: 'Off' },
@@ -19,28 +20,20 @@ const GROUPING_OPTIONS: { value: '' | FunctionGroupSeparator; label: string }[] 
   { value: '::', label: 'Double colon (::)' },
 ];
 
-const integer = new Intl.NumberFormat('en-US');
-
-// A snapshot with two entries for one name (core before v0.2.3) does not say which is the function.
-const REPEATED_NOTE = 'Name repeated in this snapshot, not measured';
-
-function formatValue(value: number | null): string {
-  return value === null ? 'not reported' : integer.format(value);
-}
-
-function formatChange(change: number | null): string | null {
-  if (change === null) return null;
-  const rounded = Math.round(change * 10) / 10;
-  if (rounded === 0) return '±0%';
-  return `${rounded > 0 ? '+' : ''}${rounded}%`;
-}
-
-function formatCommit(commit: string): string {
-  return commit === '' ? 'not recorded' : commit;
-}
-
-function formatCap(pct: number | null): string {
-  return pct === null ? 'not recorded' : `${pct}%`;
+// Copy buttons for a table: Markdown for GitHub, CSV for a spreadsheet, plain text, all from
+// the same rows the page shows, in the same order.
+function TableCopy({ table, context }: { table: () => ExportTable; context: ExportContext }) {
+  const name = table().title;
+  return (
+    <CopyActions
+      prefix="Copy table as"
+      options={[
+        { label: 'Markdown', description: `Copy the ${name} table as Markdown`, text: () => toMarkdown(table(), context) },
+        { label: 'CSV', description: `Copy the ${name} table as CSV`, text: () => toCsv(table()) },
+        { label: 'Text', description: `Copy the ${name} table as plain text`, text: () => toPlainText(table(), context) },
+      ]}
+    />
+  );
 }
 
 function functionCount(count: number): string {
@@ -88,12 +81,18 @@ function SummaryTable({
   summaries,
   onSelect,
   caption,
+  context,
 }: {
   summaries: FunctionSummary[];
   onSelect: (name: string) => void;
   caption: string;
+  context: ExportContext;
 }) {
   return (
+    <>
+    <div className="px-4 pt-2 pb-1">
+      <TableCopy table={() => functionsTable(summaries, caption)} context={context} />
+    </div>
     <div className="overflow-x-auto">
       <table className="w-full border-collapse font-mono">
         <caption className="sr-only">{caption}</caption>
@@ -121,7 +120,7 @@ function SummaryTable({
               </th>
               <td className={`${td} text-[#00ff9d]/70`}>
                 {formatCommit(latest.commit)}
-                {!inLatestSnapshot && <span className="ml-2 text-[#ff0080] uppercase">not in latest snapshot</span>}
+                {!inLatestSnapshot && <span className="ml-2 text-[#ff0080] uppercase">{NOT_IN_LATEST}</span>}
               </td>
               {latest.present ? (
                 <>
@@ -136,6 +135,7 @@ function SummaryTable({
         </tbody>
       </table>
     </div>
+    </>
   );
 }
 
@@ -144,12 +144,14 @@ interface FunctionsTableProps {
   onSelect: (name: string) => void;
   // Identifies the data source, so the grouping choice is remembered per source.
   sourceKey: string;
+  // Source, network, commit and date written above a copied table.
+  context: ExportContext;
 }
 
 // Latest measurement of every function in the history; each row opens that function's history.
 // Grouping by contract is off by default and only inferred from function names, so it is
 // presented as a display choice rather than a property of the snapshot.
-function FunctionsTableView({ summaries, onSelect, sourceKey }: FunctionsTableProps) {
+function FunctionsTableView({ summaries, onSelect, sourceKey, context }: FunctionsTableProps) {
   const [choice, setChoice] = useState(() => ({ sourceKey, separator: readStoredGrouping(sourceKey) }));
   const separator = choice.sourceKey === sourceKey ? choice.separator : readStoredGrouping(sourceKey);
 
@@ -205,7 +207,7 @@ function FunctionsTableView({ summaries, onSelect, sourceKey }: FunctionsTablePr
       </div>
 
       {!grouped ? (
-        <SummaryTable summaries={summaries} onSelect={onSelect} caption="All functions" />
+        <SummaryTable summaries={summaries} onSelect={onSelect} caption="All functions" context={context} />
       ) : (
         <div className="space-y-4">
           {grouped.groups.map(group => (
@@ -214,7 +216,7 @@ function FunctionsTableView({ summaries, onSelect, sourceKey }: FunctionsTablePr
                 <span className="font-bold">{group.name}</span>
                 <span className="text-[#00ff9d]/60"> · {functionCount(group.summaries.length)} · {largestChangeText(group)}</span>
               </summary>
-              <SummaryTable summaries={group.summaries} onSelect={onSelect} caption={`Functions in ${group.name}`} />
+              <SummaryTable summaries={group.summaries} onSelect={onSelect} caption={`Functions in ${group.name}`} context={context} />
             </details>
           ))}
           {grouped.ungrouped.length > 0 && (
@@ -223,7 +225,7 @@ function FunctionsTableView({ summaries, onSelect, sourceKey }: FunctionsTablePr
                 <span className="font-bold">Ungrouped functions</span>
                 <span className="text-[#00ff9d]/60"> · {functionCount(grouped.ungrouped.length)}</span>
               </summary>
-              <SummaryTable summaries={grouped.ungrouped} onSelect={onSelect} caption="Functions without a group" />
+              <SummaryTable summaries={grouped.ungrouped} onSelect={onSelect} caption="Functions without a group" context={context} />
             </details>
           )}
           {grouped.groups.length === 0 && grouped.ungrouped.length === 0 && (
@@ -239,10 +241,11 @@ interface FunctionHistoryTableProps {
   name: string;
   rows: FunctionRow[];
   onBack: () => void;
+  context: ExportContext;
 }
 
 // Every snapshot's measurement of one function, newest first, so a jump can be traced to its commit.
-function FunctionHistoryTableView({ name, rows, onBack }: FunctionHistoryTableProps) {
+function FunctionHistoryTableView({ name, rows, onBack, context }: FunctionHistoryTableProps) {
   const newestFirst = [...rows].reverse();
   return (
     <section className="p-6 bg-black/40 border-t border-[#00ff9d]/20" aria-label={`History of ${name}`}>
@@ -259,6 +262,10 @@ function FunctionHistoryTableView({ name, rows, onBack }: FunctionHistoryTablePr
           <ArrowLeft className="w-4 h-4" /> All functions
         </button>
       </div>
+      <div className="mb-3">
+        <TableCopy table={() => historyTable(name, rows)} context={context} />
+        <p className="text-[10px] text-[#00ff9d]/50 mt-1">Markdown and text start with one sentence summing up the history.</p>
+      </div>
       <div className="overflow-x-auto">
         <table className="w-full border-collapse font-mono">
           <thead>
@@ -273,7 +280,7 @@ function FunctionHistoryTableView({ name, rows, onBack }: FunctionHistoryTablePr
             {newestFirst.map((row, i) => (
               <tr key={`${row.commit}-${i}`} className="border-b border-[#00ff9d]/10">
                 <th className={`${td} text-left text-[#00ff9d] font-bold`} scope="row">{formatCommit(row.commit)}</th>
-                <td className={`${td} text-[#00ff9d]/70`}>{row.generatedAt ? new Date(row.generatedAt).toLocaleString() : 'not recorded'}</td>
+                <td className={`${td} text-[#00ff9d]/70`}>{formatGenerated(row.generatedAt)}</td>
                 {row.present ? (
                   <>
                     {COLUMNS.map(c => <MetricCell key={c.key} row={row} metric={c.key} />)}
@@ -281,7 +288,7 @@ function FunctionHistoryTableView({ name, rows, onBack }: FunctionHistoryTablePr
                   </>
                 ) : (
                   <td className={`${td} text-[#ff0080] uppercase`} colSpan={COLUMNS.length + 1}>
-                    {row.repeated ? REPEATED_NOTE : 'Not in this snapshot'}
+                    {row.repeated ? REPEATED_NOTE : NOT_IN_SNAPSHOT}
                   </td>
                 )}
               </tr>
