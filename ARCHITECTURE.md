@@ -15,7 +15,8 @@ history.json on the repo's history branch          the browser
 ```
 
 - **`src/api.ts`** loads the history. An `https://` URL is fetched directly; a `github://` URL goes through the GitHub Contents API without a token, with the raw media type so files over 1 MB load, cached until the response's `max-age`. Every history is checked before use (a `snapshots` array, each with a supported `schema_version` and a `functions` array), and a GitHub rate limit becomes its own error with the retry time. With no URL, the built-in sample history is shown under a "Sample data" note.
-- **`src/metrics.ts`** turns snapshots into chart series and per-function tables. A value that is missing, `null` or ambiguous (a function name repeated in one snapshot) is a gap, never `0`.
+- **`src/useHistory.ts`** loads the chosen source and gives the page one state: loading, ready, empty, rate-limited or failed. An answer to an older request is ignored.
+- **`src/metrics.ts`** turns snapshots into chart series and per-function tables, and holds the 10% CPU regression rule. A value that is missing, `null` or ambiguous (a function name repeated in one snapshot) is a gap, never `0`.
 - **`src/trends.ts`** finds trend alerts: a metric heading toward 80% of its network cap within 10 commits, or creeping up in each of the last 3 measurements by 10% or more in total.
 - **`src/pages/Dashboard.tsx`** and **`src/components/`** render the summary cards, the three charts (CPU instructions, read/write bytes, footprint entries) and the drill-down tables.
 
@@ -23,5 +24,6 @@ history.json on the repo's history branch          the browser
 
 - **No backend and no database.** The history is a public file the Action already writes, so the site is static (Vite build on Vercel) and holds nothing of its own.
 - **No tokens in the browser.** Anything in a `VITE_*` variable ships to every visitor, so the dashboard only reads public files and handles unauthenticated rate limits visibly instead.
+- **Recent sources stay local.** Successfully loaded URLs are kept in this browser's `localStorage` (last 5), filtered so userinfo and token-like queries are never stored; blocked storage is ignored, and the list can be cleared in the UI.
 - **Gaps instead of guesses.** A missing measurement is drawn as a gap, so a chart never shows a value that was not measured.
 - **Strict headers.** `vercel.json` sends a Content Security Policy, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer` and a `Permissions-Policy`.

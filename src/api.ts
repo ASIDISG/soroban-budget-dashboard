@@ -81,8 +81,6 @@ const SAMPLE_HISTORY: SnapshotHistory = {
   ]
 };
 
-import { Octokit } from '@octokit/rest';
-
 // Versions of core's snapshot schema (soroban-budget-core SCHEMA.md) this
 // dashboard can read. Any other version is rejected rather than guessed at.
 export const SUPPORTED_SCHEMA_VERSIONS = ['1.0', '2.0'];
@@ -125,43 +123,138 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-// Checks the history's shape and every snapshot's schema_version before any
-// field is used.
-export function parseHistory(data: unknown): SnapshotHistory {
-  if (!isRecord(data) || !Array.isArray(data.snapshots)) {
-    throw new Error('The data source is not a snapshot history: expected an object with a "snapshots" array.');
+const REQUIRED_FUNCTION_NUMBERS = [
+  'cpu_instructions',
+  'read_bytes',
+  'write_bytes',
+  'pct_of_network_cap',
+] as const;
+
+const OPTIONAL_FUNCTION_NUMBERS = [
+  'read_entries',
+  'write_entries',
+] as const;
+
+function isValidNonNegativeFinite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function validateFunctionEntry(
+  fn: unknown,
+  snapshotLabel: string,
+  index: number,
+): void {
+  if (!isRecord(fn)) {
+    throw new Error(`${snapshotLabel}, function ${index + 1} is not an object.`);
   }
+  if (typeof fn.name !== 'string' || fn.name.trim() === '') {
+    throw new Error(`${snapshotLabel}, function ${index + 1} has invalid "name": expected a non-empty string.`);
+  }
+  const fnLabel = `${snapshotLabel}, function "${fn.name}"`;
+
+  if (fn.fixture_id !== undefined && typeof fn.fixture_id !== 'string') {
+    throw new Error(`${fnLabel} has invalid "fixture_id": expected a string.`);
+  }
+
+  for (const field of REQUIRED_FUNCTION_NUMBERS) {
+    if (!isValidNonNegativeFinite(fn[field])) {
+      throw new Error(`${fnLabel} has invalid "${field}": expected a finite non-negative number.`);
+    }
+  }
+
+  if (fn.memory_bytes !== null && !isValidNonNegativeFinite(fn.memory_bytes)) {
+    throw new Error(`${fnLabel} has invalid "memory_bytes": expected a finite non-negative number or null.`);
+  }
+
+  for (const field of OPTIONAL_FUNCTION_NUMBERS) {
+    const value = fn[field];
+    if (value !== undefined && value !== null && !isValidNonNegativeFinite(value)) {
+      throw new Error(`${fnLabel} has invalid "${field}": expected a finite non-negative number, null, or undefined.`);
+    }
+  }
+}
+
+function checkSnapshot(snapshot: unknown, i: number): asserts snapshot is Snapshot {
   const supported = SUPPORTED_SCHEMA_VERSIONS.join(', ');
-  data.snapshots.forEach((snapshot: unknown, i: number) => {
-    if (!isRecord(snapshot)) {
-      throw new Error(`Snapshot ${i + 1} is not an object.`);
-    }
-    const commit = typeof snapshot.commit_sha === 'string' && snapshot.commit_sha !== ''
-      ? ` (commit ${snapshot.commit_sha.substring(0, 7)})`
-      : '';
-    const version = snapshot.schema_version;
-    if (typeof version !== 'string' || version === '') {
-      throw new Error(`Snapshot ${i + 1}${commit} has no schema_version. Supported versions: ${supported}.`);
-    }
-    if (!SUPPORTED_SCHEMA_VERSIONS.includes(version)) {
-      throw new Error(`Snapshot ${i + 1}${commit} has schema_version "${version}", which this dashboard does not support. Supported versions: ${supported}.`);
-    }
-    if (!Array.isArray(snapshot.functions)) {
-      throw new Error(`Snapshot ${i + 1}${commit} has no "functions" array.`);
-    }
+  if (!isRecord(snapshot)) {
+    throw new Error(`Snapshot ${i + 1} is not an object.`);
+  }
+  const commit = typeof snapshot.commit_sha === 'string' && snapshot.commit_sha !== ''
+    ? ` (commit ${snapshot.commit_sha.substring(0, 7)})`
+    : '';
+  const snapshotLabel = `Snapshot ${i + 1}${commit}`;
+  const version = snapshot.schema_version;
+  if (typeof version !== 'string' || version === '') {
+    throw new Error(`${snapshotLabel} has no schema_version. Supported versions: ${supported}.`);
+  }
+  if (!SUPPORTED_SCHEMA_VERSIONS.includes(version)) {
+    throw new Error(`${snapshotLabel} has schema_version "${version}", which this dashboard does not support. Supported versions: ${supported}.`);
+  }
+  if (typeof snapshot.commit_sha !== 'string') {
+    throw new Error(`${snapshotLabel} has invalid "commit_sha": expected a string.`);
+  }
+  if (typeof snapshot.generated_at !== 'string') {
+    throw new Error(`${snapshotLabel} has invalid "generated_at": expected a string.`);
+  }
+  if (!Array.isArray(snapshot.functions)) {
+    throw new Error(`${snapshotLabel} has no "functions" array.`);
+  }
+  snapshot.functions.forEach((fn: unknown, j: number) => {
+    validateFunctionEntry(fn, snapshotLabel, j);
   });
-  // The checks above cover what the dashboard relies on before reading fields.
-  return data as unknown as SnapshotHistory;
 }
 
-interface OctokitRequestError {
-  status: number;
-  message: string;
-  response?: { headers: Record<string, string | number | undefined> };
+// Snapshots without metadata (generated_at is empty) sort as the oldest, keeping input order.
+function generatedAtMs(snapshot: Snapshot): number {
+  if (typeof snapshot.generated_at !== 'string' || snapshot.generated_at === '') return 0;
+  const time = Date.parse(snapshot.generated_at);
+  return Number.isNaN(time) ? 0 : time;
 }
 
-function isOctokitRequestError(error: unknown): error is OctokitRequestError {
-  return isRecord(error) && typeof error.status === 'number' && typeof error.message === 'string';
+function chronological(snapshots: Snapshot[]): Snapshot[] {
+  return snapshots
+    .map((snapshot, index) => ({ snapshot, index, time: generatedAtMs(snapshot) }))
+    .sort((a, b) => a.time - b.time || a.index - b.index)
+    .map(entry => entry.snapshot);
+}
+
+// Checks the history's shape, every snapshot's schema_version and metadata, and
+// every function entry before any field is used. Accepts a history object, a single snapshot, or a list of
+// snapshots; a list becomes a history ordered by generated_at.
+export function parseHistory(data: unknown): SnapshotHistory {
+  if (isRecord(data) && Array.isArray(data.snapshots)) {
+    data.snapshots.forEach(checkSnapshot);
+    // The checks above cover what the dashboard relies on before reading fields.
+    return data as unknown as SnapshotHistory;
+  }
+  if (Array.isArray(data)) {
+    data.forEach(checkSnapshot);
+    return { snapshots: chronological(data) };
+  }
+  if (isRecord(data) && !('snapshots' in data) && ('schema_version' in data || 'functions' in data)) {
+    checkSnapshot(data, 0);
+    return { snapshots: [data] };
+  }
+  throw new Error('The data source is not a snapshot history: expected an object with a "snapshots" array, a single snapshot, or a list of snapshots.');
+}
+
+// The reason in a GitHub error response, with its documentation link when there is one.
+function githubErrorMessage(body: string): string {
+  try {
+    const data: unknown = JSON.parse(body);
+    if (isRecord(data) && typeof data.message === 'string') {
+      return typeof data.documentation_url === 'string' ? `${data.message} - ${data.documentation_url}` : data.message;
+    }
+  } catch {
+    // Not JSON: the body is the message.
+  }
+  return body;
+}
+
+// The Contents API address of a file. Each name is encoded, so one with a space, "#" or "?" works.
+function contentsUrl(owner: string, repo: string, ref: string, path: string): string {
+  const [o, r, p, q] = [owner, repo, path, ref].map(encodeURIComponent);
+  return `https://api.github.com/repos/${o}/${r}/contents/${p}?ref=${q}`;
 }
 
 // A github:// read costs one of the 60 unauthenticated requests per hour, even when GitHub
@@ -198,7 +291,7 @@ function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
-    throw new Error('The data source did not return JSON. Check that the URL points to a history.json file.');
+    throw new Error('The data source did not return JSON. Check that the URL points to a history or snapshot JSON file.');
   }
 }
 
@@ -223,38 +316,27 @@ export async function fetchSnapshotHistory(dataSourceUrl?: string, now: () => nu
       const cached = githubCache.get(dataSourceUrl);
       if (cached && now() < cached.freshUntil) return cached.history;
 
-      const octokit = new Octokit();
       let content: string;
-      let cacheControl: string | undefined;
+      let cacheControl: string | null;
       try {
         // The raw media type returns the file itself. The default JSON response leaves `content`
         // empty for files over 1 MB, which a long history of a contract with many functions
         // reaches (checked 2026-10-28).
-        const response = await octokit.rest.repos.getContent({
-          owner,
-          repo,
-          path,
-          ref,
-          mediaType: { format: 'raw' },
+        const response = await fetch(contentsUrl(owner, repo, ref, path), {
+          headers: { Accept: 'application/vnd.github.v3.raw' },
         });
-
-        // Octokit types the response as the JSON form; with the raw media type a file arrives
-        // as a string, and a directory still arrives as its JSON listing.
-        const data: unknown = response.data;
-        if (typeof data !== 'string') {
+        content = await response.text();
+        if (!response.ok) {
+          const message = githubErrorMessage(content);
+          throw rateLimitFrom(response.status, name => response.headers.get(name), message) ?? new Error(message);
+        }
+        // A file arrives with the raw media type; a directory still arrives as its JSON listing.
+        if (/^application\/json\b/i.test(response.headers.get('content-type') ?? '')) {
           throw new Error('Not a valid file');
         }
-        content = data;
-        cacheControl = response.headers['cache-control'];
+        cacheControl = response.headers.get('cache-control');
       } catch (error: unknown) {
-        if (isOctokitRequestError(error)) {
-          const headers = error.response?.headers ?? {};
-          const rateLimit = rateLimitFrom(error.status, name => {
-            const value = headers[name];
-            return value === undefined ? null : String(value);
-          }, error.message);
-          if (rateLimit) throw rateLimit;
-        }
+        if (error instanceof RateLimitError) throw error;
         const message = error instanceof Error ? error.message : String(error);
         throw new Error(`GitHub API fetch failed: ${message}`);
       }
