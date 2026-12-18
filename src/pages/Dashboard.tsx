@@ -15,6 +15,7 @@ import TelemetryGuide from '../components/TelemetryGuide';
 import TrendAlerts from '../components/TrendAlerts';
 import SingleSnapshotGuide from '../components/SingleSnapshotGuide';
 import { capRuleApplies, findTrends } from '../trends';
+import { clearRecentSources, forgetRecentSource, loadRecentSources, rememberRecentSource } from '../recentSources';
 import { useHistory } from '../useHistory';
 import type { FetchInfo, HistoryState } from '../useHistory';
 import type { MetricSeries } from '../components/MetricChart';
@@ -304,6 +305,17 @@ function Dashboard() {
   // Loading a source, or the same one again, shows the whole history.
   const applySource = useCallback((next: string) => { setRange(null); load(next); }, [load]);
 
+  // Sources that loaded, kept in this browser only. A source is remembered once it loads.
+  const [recentSources, setRecentSources] = useState<string[]>(() => loadRecentSources());
+  const loaded = state.status === 'ready' || state.status === 'empty';
+  const [rememberedSource, setRememberedSource] = useState('');
+  if (source && loaded && rememberedSource !== source) {
+    setRememberedSource(source);
+    setRecentSources(current => rememberRecentSource(source, current));
+  }
+  const removeRecent = useCallback((url: string) => setRecentSources(current => forgetRecentSource(url, current)), []);
+  const clearRecent = useCallback(() => setRecentSources(clearRecentSources()), []);
+
   const content = (current: HistoryState) => {
     switch (current.status) {
       case 'loading': return <LoadingScreen />;
@@ -328,7 +340,7 @@ function Dashboard() {
 
   return (
     <div className="min-h-screen p-4 md:p-8 relative z-10 selection:bg-[#00ff9d] selection:text-black">
-      <Header onApplySource={applySource} />
+      <Header onApplySource={applySource} recentSources={recentSources} onRemoveRecent={removeRecent} onClearRecent={clearRecent} />
 
       <main className="max-w-7xl mx-auto space-y-8 relative z-10 font-mono">
         {content(state)}

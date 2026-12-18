@@ -3,11 +3,14 @@ import SourceForm from './SourceForm';
 
 interface HeaderProps {
   onApplySource: (url: string) => void;
+  recentSources: string[];
+  onRemoveRecent: (url: string) => void;
+  onClearRecent: () => void;
 }
 
-function Header({ onApplySource }: HeaderProps) {
+function Header({ onApplySource, recentSources, onRemoveRecent, onClearRecent }: HeaderProps) {
   return (
-    <header className="mb-10 flex flex-col md:flex-row items-start md:items-center justify-between pb-6 gap-6 glass-panel p-6 relative overflow-hidden">
+    <header className="mb-10 flex flex-col md:flex-row items-start md:items-center justify-between pb-6 gap-6 glass-panel p-6 relative">
       <div className="flex items-center gap-4 relative z-10 min-w-0 max-w-full md:shrink-0">
         <div className="shrink-0 bg-[#00ff9d]/10 p-3 border border-[#00ff9d]/30 shadow-[0_0_15px_rgba(0,255,157,0.3)]">
           <Activity className="w-8 h-8 text-[#00ff9d]" />
@@ -29,7 +32,7 @@ function Header({ onApplySource }: HeaderProps) {
           READ DOCS
         </a>
 
-        <SourceForm onApply={onApplySource} />
+        <SourceForm onApply={onApplySource} recentSources={recentSources} onRemoveRecent={onRemoveRecent} onClearRecent={onClearRecent} />
       </div>
     </header>
   );

@@ -33,6 +33,7 @@ Budget Gate is not audited and not production-ready.
   A single snapshot is shown as a history with one entry. Because there is nothing to compare, its change percentages are empty, the regression card says it needs two snapshots instead of showing **Clear**, and trend alerts say they need at least two snapshots. A first-run guide explains what the single snapshot's numbers mean and how to start a history.
 
   Without a URL, the page shows built-in examples under a **Sample data** note. They are not measurements.
+- **Recent sources.** Successfully loaded source addresses are kept only in this browser's `localStorage` (the last 5, newest first) and offered in a keyboard-accessible list when the URL box has focus. Addresses with a user name, password or token-like query are not stored. A source can be removed, all can be cleared, and the page still works when browser storage is blocked.
 - **Charts**, per snapshot, for one function or all functions summed:
   - CPU instructions
   - Ledger bytes: read and write
