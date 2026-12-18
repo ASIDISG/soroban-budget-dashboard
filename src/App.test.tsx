@@ -1,7 +1,8 @@
+import { cloneElement, isValidElement } from 'react';
 import type { ComponentProps } from 'react';
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import App from './App';
 import * as api from './api';
 import type { Snapshot, SnapshotFunction, SnapshotHistory } from './api';
@@ -18,15 +19,26 @@ vi.mock('./api', async () => {
 
 // Counts chart renders, to check that typing in the data source box leaves the charts alone.
 // ResponsiveContainer is counted because jsdom has no layout: it measures 0x0 and never renders
-// the LineChart inside it.
+// the LineChart inside it. Tests that need a drawn chart set drawCharts.drawn, which gives
+// each chart a fixed size instead.
 const chartRender = vi.hoisted(() => vi.fn());
+const drawCharts = vi.hoisted(() => ({ drawn: false }));
 vi.mock('recharts', async () => {
   const actual = await vi.importActual<typeof import('recharts')>('recharts');
   const CountedResponsiveContainer = (props: ComponentProps<typeof actual.ResponsiveContainer>) => {
     chartRender();
+    if (drawCharts.drawn && isValidElement<{ width?: number; height?: number }>(props.children)) {
+      return cloneElement(props.children, { width: 800, height: 300 });
+    }
     return <actual.ResponsiveContainer {...props} />;
   };
-  return { ...actual, ResponsiveContainer: CountedResponsiveContainer };
+  // A stand-in for the Brush, whose dragging jsdom cannot do, so tests can pick a range.
+  const TestBrush = ({ onChange }: ComponentProps<typeof actual.Brush>) => (
+    <foreignObject>
+      <button type="button" onClick={() => onChange?.({ startIndex: 1, endIndex: 2 })}>Select snapshots 2 to 3</button>
+    </foreignObject>
+  );
+  return { ...actual, ResponsiveContainer: CountedResponsiveContainer, Brush: TestBrush };
 });
 
 // Recharts' ResponsiveContainer needs ResizeObserver, which jsdom does not provide.
@@ -382,7 +394,7 @@ describe('Dashboard App UI Component', () => {
       fireEvent.change(picker, { target: { value: name } });
       fireEvent.keyDown(picker, { key: 'Enter' });
     };
-    const chartTitles = () => screen.getAllByRole('region').map(r => r.getAttribute('aria-label')).filter(n => !/^(History of|Functions|Trend alerts)/.test(n ?? ''));
+    const chartTitles = () => screen.getAllByRole('region').map(r => r.getAttribute('aria-label')).filter(n => !/^(History of|History range|Functions|Trend alerts)/.test(n ?? ''));
 
     it('draws one chart per metric with the selected functions, and a history table for each', async () => {
       fetchHistory.mockResolvedValue(history);
@@ -598,6 +610,135 @@ describe('Dashboard App UI Component', () => {
 
       const row = within(await screen.findByRole('region', { name: 'Functions' })).getAllByRole('row')[1];
       expect(row).toHaveTextContent('mintnot recorded');
+    });
+  });
+
+  describe('history range and relative view', () => {
+    beforeEach(() => { drawCharts.drawn = true; });
+    afterEach(() => { drawCharts.drawn = false; });
+
+    const history: SnapshotHistory = {
+      snapshots: [
+        snapshot('aaaaaaa', [fn('mint', 0)]),
+        snapshot('bbbbbbb', [fn('mint', 200)]),
+        snapshot('ccccccc', [fn('mint', 250)]),
+        snapshot('ddddddd', [fn('mint', 100)]),
+      ],
+    };
+
+    function cpuSummary() {
+      return within(screen.getByRole('list', { name: 'CPU instructions summary' })).getByRole('listitem');
+    }
+
+    it('shows the whole history until a section is chosen, and says alerts use the whole history', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+
+      expect(await screen.findByRole('status', { name: 'Visible range' })).toHaveTextContent('Showing all 4 snapshots.');
+      expect(screen.getByRole('button', { name: 'Show whole history' })).toBeDisabled();
+      expect(screen.getByRole('region', { name: 'History range' })).toHaveTextContent('Trend alerts, status cards and tables always use the whole history.');
+      expect(cpuSummary()).toHaveTextContent('CPU_INSTRUCTIONS: 0 instructions at aaaaaaa, 100 instructions at ddddddd.');
+    });
+
+    it('zooms every chart into the chosen section and resets it', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Select snapshots 2 to 3' }));
+
+      expect(screen.getByRole('status', { name: 'Visible range' })).toHaveTextContent('Showing 2 of 4 snapshots, bbbbbbb to ccccccc.');
+      expect(cpuSummary()).toHaveTextContent('CPU_INSTRUCTIONS: 200 instructions at bbbbbbb, 250 instructions at ccccccc.');
+      expect(within(screen.getByRole('list', { name: 'Ledger bytes summary' })).getAllByRole('listitem')[0]).toHaveTextContent('at bbbbbbb');
+      // The status card still reads the whole history.
+      expect(screen.getByText('SYS.LATEST_COMMIT').closest('.glass-panel')).toHaveTextContent('ddddddd');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Show whole history' }));
+      expect(screen.getByRole('status', { name: 'Visible range' })).toHaveTextContent('Showing all 4 snapshots.');
+    });
+
+    it('resets the section when another source is loaded', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      fireEvent.click(screen.getByRole('button', { name: 'Select snapshots 2 to 3' }));
+
+      fireEvent.change(screen.getByPlaceholderText('DATASOURCE_URL'), { target: { value: 'https://example.test/history.json' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh Data' }));
+
+      expect(await screen.findByRole('status', { name: 'Visible range' })).toHaveTextContent('Showing all 4 snapshots.');
+    });
+
+    it('shows percent change from the first usable value, says so, and keeps the choice across functions', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: [
+          snapshot('aaaaaaa', [fn('mint', 0), fn('burn', 400)]),
+          snapshot('bbbbbbb', [fn('mint', 200), fn('burn', 400)]),
+          snapshot('ccccccc', [fn('mint', 250), fn('burn', 500)]),
+        ],
+      });
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      fireEvent.click(screen.getByRole('button', { name: '% change' }));
+      expect(screen.getByRole('button', { name: '% change' })).toHaveAttribute('aria-pressed', 'true');
+      // All functions: 400, 600, 750.
+      expect(cpuSummary()).toHaveTextContent('CPU_INSTRUCTIONS: +87.5% at ccccccc since aaaaaaa.');
+
+      const picker = screen.getByRole('combobox', { name: /Function/i });
+      fireEvent.focus(picker);
+      fireEvent.change(picker, { target: { value: 'mint' } });
+      fireEvent.keyDown(picker, { key: 'Enter' });
+      expect(screen.getByRole('button', { name: '% change' })).toHaveAttribute('aria-pressed', 'true');
+      expect(cpuSummary()).toHaveTextContent('CPU_INSTRUCTIONS: +25% at ccccccc since bbbbbbb.');
+      expect(screen.getByRole('region', { name: 'CPU instructions' })).toHaveTextContent('CPU_INSTRUCTIONS is measured from bbbbbbb, its first known non-zero value in this range.');
+      // Read and write bytes are 0 throughout in these snapshots.
+      expect(screen.getByRole('region', { name: 'Ledger bytes' })).toHaveTextContent('READ_BYTES is 0 at every known point, so it has no percent change.');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Absolute' }));
+      expect(cpuSummary()).toHaveTextContent('CPU_INSTRUCTIONS: 0 instructions at aaaaaaa, 250 instructions at ccccccc.');
+    });
+
+    it('measures percent change from the first snapshot of the chosen section', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      fireEvent.click(screen.getByRole('button', { name: '% change' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Select snapshots 2 to 3' }));
+
+      expect(cpuSummary()).toHaveTextContent('CPU_INSTRUCTIONS: +25% at ccccccc since bbbbbbb.');
+      expect(screen.getByRole('region', { name: 'CPU instructions' })).not.toHaveTextContent('is measured from');
+    });
+
+    it('zooms compared functions and measures each from its own first value; by function stays absolute', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: [
+          snapshot('aaaaaaa', [fn('mint', 0), fn('burn', 400)]),
+          snapshot('bbbbbbb', [fn('mint', 200), fn('burn', 400)]),
+          snapshot('ccccccc', [fn('mint', 250), fn('burn', 500)]),
+          snapshot('ddddddd', [fn('mint', 300), fn('burn', 800)]),
+        ],
+      });
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      fireEvent.click(screen.getByRole('checkbox', { name: 'mint' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'burn' }));
+      fireEvent.click(screen.getByRole('button', { name: '% change' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Select snapshots 2 to 3' }));
+
+      const items = within(screen.getByRole('list', { name: 'CPU instructions summary' })).getAllByRole('listitem');
+      expect(items[0]).toHaveTextContent('mint: +25% at ccccccc since bbbbbbb.');
+      expect(items[1]).toHaveTextContent('burn: +25% at ccccccc since bbbbbbb.');
+
+      fireEvent.click(screen.getByRole('checkbox', { name: 'mint' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'burn' }));
+      fireEvent.click(screen.getByRole('button', { name: 'By function' }));
+      expect(screen.queryByRole('group', { name: 'Chart values' })).not.toBeInTheDocument();
+      expect(screen.getByText('The by-function view shows absolute values only.')).toBeInTheDocument();
+      // The range still applies to the stacked charts.
+      expect(screen.getByRole('status', { name: 'Visible range' })).toHaveTextContent('Showing 2 of 4 snapshots, bbbbbbb to ccccccc.');
     });
   });
 });

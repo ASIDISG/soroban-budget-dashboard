@@ -291,3 +291,34 @@ export function stackedSeries(snapshots: Snapshot[], key: MetricKey, openOther: 
   });
   return { parts, rows, grouped };
 }
+
+// Where a series' percentage change is measured from in the relative view.
+export type RelativeBase =
+  // The first known, non-zero value. shifted: it is not in the first point given.
+  | { status: 'ok'; commit: string; shifted: boolean }
+  // Known values, but every one is 0, so a change cannot be expressed as a percentage.
+  | { status: 'zero' }
+  // No known value at all.
+  | { status: 'unreported' };
+
+// Each series in keys as percent change since its first known, non-zero value in points. Points
+// before that value, and unknown values, stay null: an unknown value never becomes 0%.
+export function toRelativePoints(points: SeriesRow[], keys: readonly string[]): { points: SeriesRow[]; bases: Record<string, RelativeBase> } {
+  const relative = points.map(point => ({ ...point }));
+  const bases: Record<string, RelativeBase> = {};
+  for (const key of keys) {
+    const index = points.findIndex(point => typeof point[key] === 'number' && point[key] !== 0);
+    if (index === -1) {
+      bases[key] = { status: points.some(point => typeof point[key] === 'number') ? 'zero' : 'unreported' };
+      relative.forEach(point => { point[key] = null; });
+      continue;
+    }
+    const base = points[index][key] as number;
+    bases[key] = { status: 'ok', commit: points[index].commit, shifted: index > 0 };
+    relative.forEach((point, i) => {
+      const value = points[i][key];
+      point[key] = i < index || typeof value !== 'number' ? null : ((value - base) / base) * 100;
+    });
+  }
+  return { points: relative, bases };
+}

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Snapshot, SnapshotFunction } from './api';
-import { compareFunctionNames, comparisonRows, functionHistory, functionKey, functionSummaries, groupFunctionSummaries, hasCpuRegression, metricValue, OTHER_KEY, stackedSeries, STACK_NAMED, toChartPoints } from './metrics';
-import type { FunctionRow, MetricKey } from './metrics';
+import { compareFunctionNames, comparisonRows, functionHistory, functionKey, functionSummaries, groupFunctionSummaries, hasCpuRegression, METRIC_KEYS, metricValue, OTHER_KEY, STACK_NAMED, stackedSeries, toChartPoints, toRelativePoints } from './metrics';
+import type { ChartPoint, FunctionRow, MetricKey } from './metrics';
 
 function fn(name: string, overrides: Partial<SnapshotFunction> = {}): SnapshotFunction {
   return {
@@ -238,6 +238,53 @@ describe('groupFunctionSummaries', () => {
     expect(grouped.ungrouped.map(summary => summary.name)).toEqual(ungrouped);
     // A single snapshot has no previous measurement, so no change is known.
     expect(grouped.groups.every(g => g.largestChange === null)).toBe(true);
+  });
+});
+
+describe('toRelativePoints', () => {
+  function point(commit: string, cpu: number | null, reads: number | null = null): ChartPoint {
+    return { commit, cpu_instructions: cpu, read_bytes: reads, write_bytes: null, read_entries: null, write_entries: null };
+  }
+
+  it('gives percent change since the first point', () => {
+    const { points, bases } = toRelativePoints([point('a', 200), point('b', 250), point('c', 150)], METRIC_KEYS);
+    expect(points.map(p => p.cpu_instructions)).toEqual([0, 25, -25]);
+    expect(bases.cpu_instructions).toEqual({ status: 'ok', commit: 'a', shifted: false });
+  });
+
+  it('starts from the first usable value after zero and unknown values', () => {
+    const { points, bases } = toRelativePoints([point('a', null), point('b', 0), point('c', 100), point('d', 300)], METRIC_KEYS);
+    expect(points.map(p => p.cpu_instructions)).toEqual([null, null, 0, 200]);
+    expect(bases.cpu_instructions).toEqual({ status: 'ok', commit: 'c', shifted: true });
+  });
+
+  it('keeps unknown values unknown, never 0%', () => {
+    const { points } = toRelativePoints([point('a', 100), point('b', null), point('c', 100)], METRIC_KEYS);
+    expect(points.map(p => p.cpu_instructions)).toEqual([0, null, 0]);
+  });
+
+  it('shows a drop to zero as -100%', () => {
+    const { points } = toRelativePoints([point('a', 100), point('b', 0)], METRIC_KEYS);
+    expect(points.map(p => p.cpu_instructions)).toEqual([0, -100]);
+  });
+
+  it('reports a series that is all zero or all unknown', () => {
+    const { points, bases } = toRelativePoints([point('a', 0, null), point('b', 0, null)], METRIC_KEYS);
+    expect(bases.cpu_instructions).toEqual({ status: 'zero' });
+    expect(bases.read_bytes).toEqual({ status: 'unreported' });
+    expect(points.every(p => p.cpu_instructions === null && p.read_bytes === null)).toBe(true);
+  });
+
+  it('measures each series from its own base and leaves the input unchanged', () => {
+    const input = [point('a', 100, null), point('b', 200, 50), point('c', 200, 100)];
+    const { points, bases } = toRelativePoints(input, METRIC_KEYS);
+    expect(points.map(p => p.read_bytes)).toEqual([null, 0, 100]);
+    expect(bases.read_bytes).toEqual({ status: 'ok', commit: 'b', shifted: true });
+    expect(input[1].cpu_instructions).toBe(200);
+  });
+
+  it('handles an empty range', () => {
+    expect(toRelativePoints([], METRIC_KEYS).points).toEqual([]);
   });
 });
 
