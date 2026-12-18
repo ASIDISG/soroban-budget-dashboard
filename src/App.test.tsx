@@ -305,6 +305,63 @@ describe('Dashboard App UI Component', () => {
       expect(alerts).not.toHaveTextContent('The cap rule needs');
     });
 
+    it('draws the projection behind a cap alert, with the same numbers in words', async () => {
+      const capped = (commit: string, pct: number) => snapshot(commit, [{ ...fn('mint', 1000), pct_of_network_cap: pct }]);
+      fetchHistory.mockResolvedValue({
+        snapshots: [capped('c1', 22), capped('c2', 27), capped('c3', 31), capped('c4', 36), capped('c5', 41)],
+      });
+      render(<App />);
+
+      const alerts = await screen.findByRole('region', { name: 'Trend alerts' });
+      const caption = 'Straight-line estimate from the last 5 measurements of the share of network cap (solid line with dots): 22%, 27%, 31%, 36%, 41%. '
+        + 'Continued from the latest share at the fitted +4.7 points per commit (dashed line), it reaches the 80% limit (dotted line) '
+        + '8.3 commits after the latest measurement, so in about 9 commits.';
+      const chart = within(alerts).getByRole('img', { name: caption });
+      expect(alerts).toHaveTextContent(caption);
+
+      const part = (name: string) => chart.querySelector(`[data-part="${name}"]`) as SVGElement;
+      expect(part('measured').getAttribute('points')?.split(' ')).toHaveLength(5);
+      expect(chart.querySelectorAll('circle')).toHaveLength(5);
+      // The dashed line starts at the latest measured point and ends on the limit line.
+      const projection = part('projection');
+      expect(projection).toHaveAttribute('stroke-dasharray', '5 3');
+      expect(part('limit')).toHaveAttribute('stroke-dasharray', '1 3');
+      expect(part('measured')).not.toHaveAttribute('stroke-dasharray');
+      expect(projection.getAttribute('y2')).toBe(part('limit').getAttribute('y1'));
+      expect(`${Number(projection.getAttribute('x1')).toFixed(1)},${Number(projection.getAttribute('y1')).toFixed(1)}`)
+        .toBe(part('measured').getAttribute('points')?.split(' ')[4]);
+    });
+
+    it('draws no projection when the share is already at the limit', async () => {
+      const capped = (commit: string, pct: number) => snapshot(commit, [{ ...fn('mint', 1000), pct_of_network_cap: pct }]);
+      fetchHistory.mockResolvedValue({
+        snapshots: [capped('c1', 70), capped('c2', 75), capped('c3', 78), capped('c4', 79), capped('c5', 81)],
+      });
+      render(<App />);
+
+      const alerts = await screen.findByRole('region', { name: 'Trend alerts' });
+      const chart = within(alerts).getByRole('img', { name: /already at or above the 80% limit \(dotted line\), so there is nothing to project\.$/ });
+      expect(chart.querySelector('[data-part="projection"]')).toBeNull();
+      expect(chart.querySelector('[data-part="limit"]')).not.toBeNull();
+      expect(alerts).toHaveTextContent('Straight-line estimate from the last 5 measurements of the share of network cap (solid line with dots): 70%, 75%, 78%, 79%, 81%.');
+    });
+
+    it('draws no chart for a creep alert', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: [
+          snapshot('c000001', [fn('mint', 1000)]),
+          snapshot('c000002', [fn('mint', 1040)]),
+          snapshot('c000003', [fn('mint', 1080)]),
+          snapshot('c000004', [fn('mint', 1142)]),
+        ],
+      });
+      render(<App />);
+
+      const alerts = await screen.findByRole('region', { name: 'Trend alerts' });
+      expect(within(alerts).getByRole('button', { name: 'Show history of mint' })).toBeInTheDocument();
+      expect(within(alerts).queryByRole('img')).not.toBeInTheDocument();
+    });
+
     it('says when nothing is trending and when the cap rule has too little data', async () => {
       fetchHistory.mockResolvedValue({
         snapshots: [
