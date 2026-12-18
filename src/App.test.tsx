@@ -969,3 +969,177 @@ describe('Dashboard App UI Component', () => {
     });
   });
 });
+
+describe('charts on the full screen', () => {
+  const proto = HTMLDialogElement.prototype as unknown as Record<string, unknown>;
+  const elementProto = Element.prototype as unknown as Record<string, unknown>;
+  let fullscreenElement: Element | null = null;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.localStorage.clear();
+    fullscreenElement = null;
+  });
+  afterEach(() => {
+    delete proto.showModal;
+    delete proto.close;
+    delete elementProto.requestFullscreen;
+    Reflect.deleteProperty(document, 'fullscreenEnabled');
+    Reflect.deleteProperty(document, 'fullscreenElement');
+    Reflect.deleteProperty(document, 'exitFullscreen');
+    document.body.style.overflow = '';
+  });
+
+  const twoCommits = () => ({
+    snapshots: [snapshot('c000001', [fn('mint', 1000)]), snapshot('c000002', [fn('mint', 1100)])],
+  });
+
+  // Gives the dialog a browser's showModal and close, which jsdom lacks.
+  function withModalDialogs() {
+    proto.showModal = vi.fn(function (this: HTMLDialogElement) { this.setAttribute('open', ''); });
+    proto.close = vi.fn(function (this: HTMLDialogElement) { this.removeAttribute('open'); });
+  }
+
+  // Gives the page a Fullscreen API; request succeeds unless told to refuse.
+  function withFullscreen(refuse = false) {
+    Object.defineProperty(document, 'fullscreenEnabled', { configurable: true, value: true });
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => fullscreenElement });
+    Object.defineProperty(document, 'exitFullscreen', {
+      configurable: true,
+      value: vi.fn(async () => {
+        fullscreenElement = null;
+      }),
+    });
+    // The component only asks for full screen on its dialog.
+    elementProto.requestFullscreen = vi.fn(() => {
+      if (refuse) return Promise.reject(new TypeError('not allowed'));
+      fullscreenElement = document.querySelector('dialog');
+      document.dispatchEvent(new Event('fullscreenchange'));
+      return Promise.resolve();
+    });
+  }
+
+  it('gives every drawn chart a full-screen button, and none to a chart with nothing to draw', async () => {
+    fetchHistory.mockResolvedValue(twoCommits());
+    render(<App />);
+
+    await screen.findByRole('region', { name: 'CPU instructions' });
+    expect(screen.getByRole('button', { name: 'Show the CPU instructions chart on the full screen' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show the Ledger bytes chart on the full screen' })).toBeInTheDocument();
+    // Schema 1.0 snapshots have no entry counts: the chart says "Not reported" and has no button.
+    expect(within(screen.getByRole('region', { name: 'Footprint entries' })).getByText('Not reported in these snapshots.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Show the Footprint entries chart on the full screen' })).not.toBeInTheDocument();
+  });
+
+  it('opens the chart in a modal dialog, and Escape closes it and returns focus', async () => {
+    withModalDialogs();
+    fetchHistory.mockResolvedValue(twoCommits());
+    render(<App />);
+
+    const open = await screen.findByRole('button', { name: 'Show the CPU instructions chart on the full screen' });
+    open.focus();
+    fireEvent.click(open);
+
+    const dialog = screen.getByRole('dialog', { name: 'CPU instructions, full screen' });
+    expect(proto.showModal).toHaveBeenCalledTimes(1);
+    expect(dialog).toHaveAttribute('open');
+    expect(within(dialog).getByRole('heading', { level: 2 })).toHaveTextContent(/^CPU instructions/);
+    expect(within(dialog).getByRole('button', { name: 'Close (Esc)' })).toHaveFocus();
+    // The page behind cannot scroll.
+    expect(document.body.style.overflow).toBe('hidden');
+
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(proto.close).toHaveBeenCalledTimes(1);
+    expect(open).toHaveFocus();
+    expect(document.body.style.overflow).toBe('');
+  });
+
+  it('closes on the cancel event a browser sends for Escape', async () => {
+    withModalDialogs();
+    fetchHistory.mockResolvedValue(twoCommits());
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show the Ledger bytes chart on the full screen' }));
+    const cancel = new Event('cancel', { cancelable: true });
+    screen.getByRole('dialog', { name: 'Ledger bytes, full screen' }).dispatchEvent(cancel);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(cancel.defaultPrevented).toBe(true);
+  });
+
+  it('closes with the visible button', async () => {
+    fetchHistory.mockResolvedValue(twoCommits());
+    render(<App />);
+
+    const open = await screen.findByRole('button', { name: 'Show the CPU instructions chart on the full screen' });
+    open.focus();
+    fireEvent.click(open);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close (Esc)' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(open).toHaveFocus();
+  });
+
+  it('fills the window without showModal or the Fullscreen API', async () => {
+    fetchHistory.mockResolvedValue(twoCommits());
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show the CPU instructions chart on the full screen' }));
+    const dialog = screen.getByRole('dialog', { name: 'CPU instructions, full screen' });
+    expect(dialog).toHaveAttribute('open');
+    expect(dialog).toHaveClass('fixed', 'inset-0', 'w-screen', 'h-screen');
+  });
+
+  it('asks for full screen where it exists, and leaving full screen closes the chart', async () => {
+    withModalDialogs();
+    withFullscreen();
+    fetchHistory.mockResolvedValue(twoCommits());
+    render(<App />);
+
+    const open = await screen.findByRole('button', { name: 'Show the CPU instructions chart on the full screen' });
+    open.focus();
+    fireEvent.click(open);
+    const dialog = screen.getByRole('dialog', { name: 'CPU instructions, full screen' });
+    expect(elementProto.requestFullscreen).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(fullscreenElement).toBe(dialog));
+
+    // The browser handles Escape in full screen by leaving it.
+    fullscreenElement = null;
+    fireEvent(document, new Event('fullscreenchange'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(open).toHaveFocus();
+  });
+
+  it('leaves full screen when closed with the button', async () => {
+    withModalDialogs();
+    withFullscreen();
+    fetchHistory.mockResolvedValue(twoCommits());
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show the CPU instructions chart on the full screen' }));
+    await waitFor(() => expect(fullscreenElement).not.toBeNull());
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close (Esc)' }));
+    expect(document.exitFullscreen).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('stays open, filling the window, when full screen is refused', async () => {
+    withModalDialogs();
+    withFullscreen(true);
+    fetchHistory.mockResolvedValue(twoCommits());
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show the CPU instructions chart on the full screen' }));
+    await waitFor(() => expect(elementProto.requestFullscreen).toHaveBeenCalled());
+    fireEvent(document, new Event('fullscreenchange'));
+    expect(screen.getByRole('dialog', { name: 'CPU instructions, full screen' })).toHaveAttribute('open');
+  });
+
+  it('has a button on each chart of the By function view', async () => {
+    fetchHistory.mockResolvedValue(twoCommits());
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'By function' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Show the CPU instructions by function chart on the full screen' }));
+    expect(screen.getByRole('dialog', { name: 'CPU instructions by function, full screen' })).toBeInTheDocument();
+  });
+});

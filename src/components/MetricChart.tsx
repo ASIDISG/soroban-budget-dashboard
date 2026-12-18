@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ReferenceLine } from 'recharts';
 import type { RelativeBase, SeriesRow } from '../metrics';
+import ChartFullscreen from './ChartFullscreen';
 
 export interface MetricSeries {
   key: string;
@@ -22,6 +23,8 @@ interface MetricChartProps {
 }
 
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+// Larger labels on the full screen, so they can be read from across a room.
+const fontSize = (large: boolean) => (large ? 14 : 10);
 const signed = new Intl.NumberFormat('en', { signDisplay: 'exceptZero', maximumFractionDigits: 1 });
 
 function percent(value: number): string {
@@ -59,36 +62,42 @@ function MetricChart({ title, unit, data, series, bases, fitAxis }: MetricChartP
 
   return (
     <section className="p-6 bg-black/40 border-t border-[#00ff9d]/20" aria-label={title}>
-      <h3 className="text-sm font-bold text-[#00ff9d] uppercase tracking-widest mb-4">
-        {title}{' '}
-        <span className="text-[#00ff9d]/60 font-normal">
-          ({relative ? `% change since ${data[0]?.commit ?? 'the first snapshot'}` : unit})
-        </span>
-      </h3>
-      {reported ? (
+      <ChartFullscreen
+        title={title}
+        available={reported}
+        heading={
+          <>
+            {title}{' '}
+            <span className="text-[#00ff9d]/60 font-normal">
+              ({relative ? `% change since ${data[0]?.commit ?? 'the first snapshot'}` : unit})
+            </span>
+          </>
+        }
+      >
+      {large => reported ? (
         <>
-          <div className="h-[300px] w-full">
+          <div className={large ? 'flex-1 min-h-[200px] w-full' : 'h-[300px] w-full'}>
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={data} margin={{ top: 10, right: 30, left: 20, bottom: 10 }}>
                 <CartesianGrid strokeDasharray="2 2" stroke="rgba(0,255,157,0.1)" vertical={false} />
                 <XAxis
                   dataKey="commit"
                   stroke="#00ff9d"
-                  tick={{ fill: '#00ff9d', fontSize: 10, fontFamily: 'monospace' }}
+                  tick={{ fill: '#00ff9d', fontSize: fontSize(large), fontFamily: 'monospace' }}
                   tickMargin={12}
                   axisLine={{ stroke: '#00ff9d', strokeOpacity: 0.3 }}
                   tickLine={false}
                 />
                 <YAxis
                   stroke="#00ff9d"
-                  tick={{ fill: '#00ff9d', fontSize: 10, fontFamily: 'monospace' }}
+                  tick={{ fill: '#00ff9d', fontSize: fontSize(large), fontFamily: 'monospace' }}
                   tickFormatter={(value: number) => (relative ? percent(value) : compact.format(value))}
                   axisLine={{ stroke: '#00ff9d', strokeOpacity: 0.3 }}
                   tickLine={false}
                   tickMargin={12}
                   allowDecimals={relative}
                   domain={fitAxis || relative ? ['auto', 'auto'] : undefined}
-                  label={{ value: axisUnit, angle: -90, position: 'insideLeft', fill: '#00ff9d', fontSize: 10, fontFamily: 'monospace' }}
+                  label={{ value: axisUnit, angle: -90, position: 'insideLeft', fill: '#00ff9d', fontSize: fontSize(large), fontFamily: 'monospace' }}
                 />
                 <Tooltip
                   contentStyle={{
@@ -118,7 +127,7 @@ function MetricChart({ title, unit, data, series, bases, fitAxis }: MetricChartP
                 )}
                 {series.length > 1 && (
                   <Legend
-                    wrapperStyle={{ paddingTop: '24px', fontFamily: 'monospace', fontSize: '12px' }}
+                    wrapperStyle={{ paddingTop: '24px', fontFamily: 'monospace', fontSize: large ? '15px' : '12px' }}
                     iconType="plainline"
                   />
                 )}
@@ -139,7 +148,7 @@ function MetricChart({ title, unit, data, series, bases, fitAxis }: MetricChartP
             </ResponsiveContainer>
           </div>
           {notes.map(note => (
-            <p key={note} className="text-[10px] text-[#00ff9d]/70 uppercase mt-2">{note}</p>
+            <p key={note} className={`${large ? 'text-xs' : 'text-[10px]'} text-[#00ff9d]/70 uppercase mt-2`}>{note}</p>
           ))}
           <ul className="sr-only" aria-label={`${title} summary`}>
             {series.map(s => <li key={s.key}>{textAlternative(data, s, unit, bases)}</li>)}
@@ -148,6 +157,7 @@ function MetricChart({ title, unit, data, series, bases, fitAxis }: MetricChartP
       ) : (
         <p className="text-xs text-[#00ff9d]/60 uppercase">Not reported in these snapshots.</p>
       )}
+      </ChartFullscreen>
     </section>
   );
 }
