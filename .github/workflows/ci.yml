@@ -25,3 +25,18 @@ jobs:
     - run: npm run lint
     - run: npm run test:coverage
     - run: npm run build
+
+    # Only for the comparison, so a base branch that does not build does not fail the job.
+    - name: Build the base branch
+      if: github.event_name == 'pull_request'
+      continue-on-error: true
+      run: |
+        git fetch --depth=1 origin "$GITHUB_BASE_REF"
+        git worktree add ../base FETCH_HEAD
+        cd ../base
+        npm ci
+        npx vite build
+
+    # The sizes are in the job summary, which needs no write access and so works for forks.
+    - name: Download size
+      run: npm run size -- dist ../base/dist

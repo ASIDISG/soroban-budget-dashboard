@@ -1,13 +1,17 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { clearGithubCache, fetchSnapshotHistory, githubFetchInfo, maxAgeSeconds, parseHistory, rateLimitFrom, RateLimitError } from './api';
 
-const getContent = vi.fn();
+// Stands in for the network on github:// reads; a response body can be read only once, so each
+// call gets a new Response.
+const githubFetch = vi.fn<typeof fetch>();
 
-vi.mock('@octokit/rest', () => ({
-  Octokit: class {
-    rest = { repos: { getContent } };
-  },
-}));
+function githubResponds(body: string, headers: Record<string, string> = {}, status = 200) {
+  vi.stubGlobal('fetch', githubFetch);
+  githubFetch.mockImplementation(async () => new Response(body, {
+    status,
+    headers: { 'content-type': 'application/vnd.github.v3.raw; charset=utf-8', ...headers },
+  }));
+}
 
 function headers(values: Record<string, string | undefined>) {
   return (name: string) => values[name] ?? null;
@@ -17,23 +21,74 @@ function snapshot(version: unknown, extra: Record<string, unknown> = {}) {
   return { schema_version: version, network: 'testnet', generated_at: '', commit_sha: 'abcdef0123', functions: [], ...extra };
 }
 
+function validFn(extra: Record<string, unknown> = {}) {
+  return {
+    name: 'mint',
+    fixture_id: 'test1',
+    cpu_instructions: 1000,
+    memory_bytes: 500,
+    read_bytes: 200,
+    write_bytes: 100,
+    pct_of_network_cap: 0.05,
+    ...extra,
+  };
+}
+
 describe('parseHistory', () => {
   it.each([
-    { name: 'accepts schema 1.0', data: { snapshots: [snapshot('1.0')] } },
-    { name: 'accepts schema 2.0', data: { snapshots: [snapshot('2.0')] } },
+    { name: 'accepts a history with schema 1.0', data: { snapshots: [snapshot('1.0')] } },
+    { name: 'accepts a history with schema 2.0', data: { snapshots: [snapshot('2.0')] } },
+    { name: 'accepts schema 1.0', data: { snapshots: [snapshot('1.0', { functions: [validFn({ memory_bytes: 0 })] })] } },
+    { name: 'accepts schema 2.0 with null memory_bytes and omitted entry counts', data: { snapshots: [snapshot('2.0', { functions: [validFn({ memory_bytes: null })] })] } },
+    { name: 'accepts schema 2.0 with null or numeric entry counts', data: { snapshots: [snapshot('2.0', { functions: [validFn({ read_entries: null, write_entries: 0 })] })] } },
     { name: 'accepts an empty history', data: { snapshots: [] } },
   ])('$name', ({ data }) => {
     expect(parseHistory(data)).toBe(data);
   });
 
   it.each([
-    { name: 'rejects a non-object', data: [], error: /expected an object with a "snapshots" array/ },
+    { name: 'a schema 1.0 snapshot', version: '1.0' },
+    { name: 'a schema 2.0 snapshot', version: '2.0' },
+  ])('accepts $name as a one-entry history', ({ version }) => {
+    const single = snapshot(version);
+    expect(parseHistory(single)).toEqual({ snapshots: [single] });
+  });
+
+  it('accepts a list of snapshots and orders it by generated_at', () => {
+    const later = snapshot('2.0', { generated_at: '2026-10-27T14:07:44Z', commit_sha: 'later' });
+    const earlier = snapshot('2.0', { generated_at: '2026-10-27T14:07:42Z', commit_sha: 'earlier' });
+    const undated = snapshot('1.0', { generated_at: '', commit_sha: 'undated' });
+
+    const parsed = parseHistory([later, undated, earlier]);
+
+    expect(parsed.snapshots.map(s => s.commit_sha)).toEqual(['undated', 'earlier', 'later']);
+  });
+
+  it('accepts an empty list as an empty history', () => {
+    expect(parseHistory([])).toEqual({ snapshots: [] });
+  });
+
+  it.each([
+    { name: 'rejects a non-history object', data: { foo: 1 }, error: /expected an object with a "snapshots" array, a single snapshot, or a list of snapshots/ },
     { name: 'rejects a missing snapshots array', data: { snapshots: {} }, error: /expected an object with a "snapshots" array/ },
-    { name: 'rejects a snapshot that is not an object', data: { snapshots: ['x'] }, error: /^Snapshot 1 is not an object/ },
-    { name: 'rejects a missing schema_version', data: { snapshots: [snapshot(undefined)] }, error: /^Snapshot 1 \(commit abcdef0\) has no schema_version\. Supported versions: 1\.0, 2\.0\./ },
+    { name: 'rejects a snapshot that is not an object in a history', data: { snapshots: ['x'] }, error: /^Snapshot 1 is not an object/ },
+    { name: 'rejects a snapshot that is not an object in a single snapshot list', data: ['x'], error: /^Snapshot 1 is not an object/ },
+    { name: 'rejects a missing schema_version in a history', data: { snapshots: [snapshot(undefined)] }, error: /^Snapshot 1 \(commit abcdef0\) has no schema_version\. Supported versions: 1\.0, 2\.0\./ },
+    { name: 'rejects a missing schema_version in a single snapshot', data: snapshot(undefined), error: /^Snapshot 1 \(commit abcdef0\) has no schema_version/ },
     { name: 'rejects a numeric schema_version', data: { snapshots: [snapshot(2)] }, error: /has no schema_version/ },
-    { name: 'rejects an unknown schema_version', data: { snapshots: [snapshot('2.0'), snapshot('3.0')] }, error: /^Snapshot 2 \(commit abcdef0\) has schema_version "3\.0", which this dashboard does not support/ },
-    { name: 'rejects a missing functions array', data: { snapshots: [snapshot('2.0', { functions: null })] }, error: /has no "functions" array/ },
+    { name: 'rejects an unknown schema_version in a history', data: { snapshots: [snapshot('2.0'), snapshot('3.0')] }, error: /^Snapshot 2 \(commit abcdef0\) has schema_version "3\.0", which this dashboard does not support/ },
+    { name: 'rejects an unknown schema_version in a single snapshot', data: snapshot('3.0'), error: /^Snapshot 1 \(commit abcdef0\) has schema_version "3\.0", which this dashboard does not support/ },
+    { name: 'rejects an unknown schema_version in a list', data: [snapshot('2.0'), snapshot('3.0')], error: /^Snapshot 2 \(commit abcdef0\) has schema_version "3\.0", which this dashboard does not support/ },
+    { name: 'rejects a missing functions array in a history', data: { snapshots: [snapshot('2.0', { functions: null })] }, error: /has no "functions" array/ },
+    { name: 'rejects a missing functions array in a single snapshot', data: snapshot('2.0', { functions: null }), error: /has no "functions" array/ },
+    { name: 'rejects non-string commit_sha', data: { snapshots: [snapshot('2.0', { commit_sha: 123 })] }, error: /^Snapshot 1 has invalid "commit_sha"/ },
+    { name: 'rejects non-string generated_at', data: { snapshots: [snapshot('2.0', { generated_at: null })] }, error: /^Snapshot 1 \(commit abcdef0\) has invalid "generated_at"/ },
+    { name: 'rejects a function entry that is not an object', data: { snapshots: [snapshot('2.0', { functions: ['bad'] })] }, error: /^Snapshot 1 \(commit abcdef0\), function 1 is not an object/ },
+    { name: 'rejects a function entry with empty name', data: { snapshots: [snapshot('2.0', { functions: [validFn({ name: '   ' })] })] }, error: /^Snapshot 1 \(commit abcdef0\), function 1 has invalid "name"/ },
+    { name: 'rejects negative cpu_instructions', data: { snapshots: [snapshot('2.0', { functions: [validFn({ cpu_instructions: -1 })] })] }, error: /^Snapshot 1 \(commit abcdef0\), function "mint" has invalid "cpu_instructions"/ },
+    { name: 'rejects non-finite pct_of_network_cap', data: { snapshots: [snapshot('2.0', { functions: [validFn({ pct_of_network_cap: Number.NaN })] })] }, error: /^Snapshot 1 \(commit abcdef0\), function "mint" has invalid "pct_of_network_cap"/ },
+    { name: 'rejects negative memory_bytes', data: { snapshots: [snapshot('2.0', { functions: [validFn({ memory_bytes: -5 })] })] }, error: /^Snapshot 1 \(commit abcdef0\), function "mint" has invalid "memory_bytes"/ },
+    { name: 'rejects string read_entries', data: { snapshots: [snapshot('2.0', { functions: [validFn({ read_entries: '3' })] })] }, error: /^Snapshot 1 \(commit abcdef0\), function "mint" has invalid "read_entries"/ },
   ])('$name', ({ data, error }) => {
     expect(() => parseHistory(data)).toThrow(error);
   });
@@ -66,7 +121,7 @@ describe('rateLimitFrom', () => {
 describe('fetchSnapshotHistory', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
-    getContent.mockReset();
+    githubFetch.mockReset();
     clearGithubCache();
   });
 
@@ -98,14 +153,14 @@ describe('fetchSnapshotHistory', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<!DOCTYPE html><html></html>')));
 
     await expect(fetchSnapshotHistory('https://example.test/')).rejects.toThrow(
-      'The data source did not return JSON. Check that the URL points to a history.json file.');
+      'The data source did not return JSON. Check that the URL points to a history or snapshot JSON file.');
   });
 
   it('says plainly when a GitHub file is not JSON', async () => {
-    getContent.mockResolvedValue({ data: '# README', headers: {} });
+    githubResponds('# README');
 
     await expect(fetchSnapshotHistory('github://owner/repo/main/README.md')).rejects.toThrow(
-      'The data source did not return JSON. Check that the URL points to a history.json file.');
+      'The data source did not return JSON. Check that the URL points to a history or snapshot JSON file.');
   });
 
   it('rejects a fetched history with an unknown schema_version', async () => {
@@ -114,12 +169,28 @@ describe('fetchSnapshotHistory', () => {
     await expect(fetchSnapshotHistory('https://example.test/history.json')).rejects.toThrow(/schema_version "3\.0"/);
   });
 
+  it('loads a single snapshot as a one-entry history', async () => {
+    const single = snapshot('2.0');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(single))));
+
+    await expect(fetchSnapshotHistory('https://example.test/snapshot.json')).resolves.toEqual({ snapshots: [single] });
+  });
+
+  it('loads a list of snapshots ordered by generated_at', async () => {
+    const later = snapshot('2.0', { generated_at: '2026-10-27T14:07:44Z', commit_sha: 'bbbbbbb' });
+    const earlier = snapshot('2.0', { generated_at: '2026-10-27T14:07:42Z', commit_sha: 'aaaaaaa' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify([later, earlier]))));
+
+    const history = await fetchSnapshotHistory('https://example.test/snapshots.json');
+    expect(history.snapshots.map(s => s.commit_sha)).toEqual(['aaaaaaa', 'bbbbbbb']);
+  });
+
   it('turns a rate-limited GitHub request into a RateLimitError', async () => {
-    getContent.mockRejectedValue({
-      status: 403,
-      message: 'API rate limit exceeded for 203.0.113.1.',
-      response: { headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1793102400' } },
-    });
+    githubResponds(
+      JSON.stringify({ message: 'API rate limit exceeded for 203.0.113.1.' }),
+      { 'content-type': 'application/json; charset=utf-8', 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1793102400' },
+      403,
+    );
 
     const error = await fetchSnapshotHistory('github://owner/repo/main/history.json').catch((e: unknown) => e);
     expect(error).toBeInstanceOf(RateLimitError);
@@ -127,21 +198,53 @@ describe('fetchSnapshotHistory', () => {
 
   it('reads and checks a history file from GitHub as raw content', async () => {
     const history = { snapshots: [snapshot('2.0')] };
-    getContent.mockResolvedValue({ data: JSON.stringify(history), headers: {} });
+    githubResponds(JSON.stringify(history));
 
     await expect(fetchSnapshotHistory('github://owner/repo/main/history.json')).resolves.toEqual(history);
-    expect(getContent).toHaveBeenCalledWith({
-      owner: 'owner', repo: 'repo', ref: 'main', path: 'history.json', mediaType: { format: 'raw' },
-    });
+    expect(githubFetch).toHaveBeenCalledExactlyOnceWith(
+      'https://api.github.com/repos/owner/repo/contents/history.json?ref=main',
+      { headers: { Accept: 'application/vnd.github.v3.raw' } },
+    );
+  });
+
+  it.each([
+    { name: 'folders', url: 'github://o/r/main/a/b/history.json', want: 'o/r/contents/a%2Fb%2Fhistory.json?ref=main' },
+    { name: 'a space, # and ?', url: 'github://o/r/main/my runs/a#1?.json', want: 'o/r/contents/my%20runs%2Fa%231%3F.json?ref=main' },
+    { name: 'a percent sign', url: 'github://o/r/main/100%.json', want: 'o/r/contents/100%25.json?ref=main' },
+    { name: 'letters outside ASCII', url: 'github://o/r/main/é.json', want: 'o/r/contents/%C3%A9.json?ref=main' },
+    { name: '& and + in the branch', url: 'github://o/r/a&b+c/h.json', want: 'o/r/contents/h.json?ref=a%26b%2Bc' },
+  ])('encodes $name in a GitHub address', async ({ url, want }) => {
+    githubResponds(JSON.stringify({ snapshots: [] }));
+
+    await fetchSnapshotHistory(url);
+    expect(githubFetch.mock.calls[0][0]).toBe(`https://api.github.com/repos/${want}`);
+  });
+
+  it('keeps GitHub\'s own reason for other errors', async () => {
+    githubResponds(
+      JSON.stringify({ message: 'Not Found', documentation_url: 'https://docs.github.com/rest', status: '404' }),
+      { 'content-type': 'application/json; charset=utf-8' },
+      404,
+    );
+
+    await expect(fetchSnapshotHistory('github://owner/repo/main/history.json')).rejects.toThrow(
+      /^GitHub API fetch failed: Not Found - https:\/\/docs\.github\.com\/rest$/);
+  });
+
+  it('says when GitHub cannot be reached', async () => {
+    vi.stubGlobal('fetch', githubFetch);
+    githubFetch.mockRejectedValue(new TypeError('Failed to fetch'));
+
+    await expect(fetchSnapshotHistory('github://owner/repo/main/history.json')).rejects.toThrow('GitHub API fetch failed: Failed to fetch');
   });
 
   // GitHub's JSON form of a file over 1 MB: no content (checked on a 2.4 MB file, 2026-10-28).
-  // The raw form is a string, so this shape can only come back for something that is not a file.
+  // The raw form has its own content type, so JSON can only come back for something that is not a file.
   it.each([
     { name: 'a directory listing', data: [{ type: 'file', name: 'history.json' }] },
     { name: 'a JSON file object without content', data: { type: 'file', encoding: 'none', content: '' } },
   ])('rejects $name', async ({ data }) => {
-    getContent.mockResolvedValue({ data });
+    githubResponds(JSON.stringify(data), { 'content-type': 'application/json; charset=utf-8' });
 
     await expect(fetchSnapshotHistory('github://owner/repo/main/history')).rejects.toThrow('GitHub API fetch failed: Not a valid file');
   });
@@ -150,40 +253,40 @@ describe('fetchSnapshotHistory', () => {
     const url = 'github://owner/repo/main/history.json';
     const history = { snapshots: [snapshot('2.0')] };
     // The Contents API's own header (checked 2026-10-28).
-    const fresh60 = { data: JSON.stringify(history), headers: { 'cache-control': 'public, max-age=60, s-maxage=60' } };
+    const fresh60 = { 'cache-control': 'public, max-age=60, s-maxage=60' };
 
     it('reuses a result for its max-age and fetches again after it', async () => {
-      getContent.mockResolvedValue(fresh60);
+      githubResponds(JSON.stringify(history), fresh60);
       const t0 = Date.UTC(2026, 9, 29, 12, 0, 0);
 
       await fetchSnapshotHistory(url, () => t0);
       await expect(fetchSnapshotHistory(url, () => t0 + 59_999)).resolves.toEqual(history);
-      expect(getContent).toHaveBeenCalledTimes(1);
+      expect(githubFetch).toHaveBeenCalledTimes(1);
       expect(githubFetchInfo(url)).toEqual({ fetchedAt: new Date(t0), freshUntil: new Date(t0 + 60_000) });
 
       await fetchSnapshotHistory(url, () => t0 + 60_000);
-      expect(getContent).toHaveBeenCalledTimes(2);
+      expect(githubFetch).toHaveBeenCalledTimes(2);
       expect(githubFetchInfo(url)?.fetchedAt).toEqual(new Date(t0 + 60_000));
     });
 
     it('fetches every time when the response has no max-age', async () => {
-      getContent.mockResolvedValue({ data: JSON.stringify(history), headers: {} });
+      githubResponds(JSON.stringify(history));
 
       await fetchSnapshotHistory(url, () => 1000);
       await fetchSnapshotHistory(url, () => 1001);
-      expect(getContent).toHaveBeenCalledTimes(2);
+      expect(githubFetch).toHaveBeenCalledTimes(2);
     });
 
     it('keeps each URL separately', async () => {
-      getContent.mockResolvedValue(fresh60);
+      githubResponds(JSON.stringify(history), fresh60);
 
       await fetchSnapshotHistory(url, () => 1000);
       await fetchSnapshotHistory('github://owner/repo/main/other.json', () => 1001);
-      expect(getContent).toHaveBeenCalledTimes(2);
+      expect(githubFetch).toHaveBeenCalledTimes(2);
     });
 
     it('does not keep a history that fails its checks', async () => {
-      getContent.mockResolvedValue({ ...fresh60, data: JSON.stringify({ snapshots: [snapshot('3.0')] }) });
+      githubResponds(JSON.stringify({ snapshots: [snapshot('3.0')] }), fresh60);
 
       await expect(fetchSnapshotHistory(url, () => 1000)).rejects.toThrow(/schema_version "3\.0"/);
       expect(githubFetchInfo(url)).toBeNull();

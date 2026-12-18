@@ -13,10 +13,11 @@
    npm test          # Vitest with jsdom; the data API is mocked, no network
    npm run test:coverage  # the same tests with a coverage summary (what CI runs)
    npm run build     # tsc -b (type-checks src/, tests included), then vite build
+   npm run size      # compressed size of the build against its limits
    ```
 4. Run the app with `npm run dev` and open the URL Vite prints.
 
-CI runs the same three commands, in that order, on every pull request to `main`. Vercel builds a preview of each pull request.
+CI runs lint, the tests with coverage, the build and the size check, in that order, on every pull request to `main`. Vercel builds a preview of each pull request.
 
 ## Rules for changes
 
@@ -29,6 +30,17 @@ CI runs the same three commands, in that order, on every pull request to `main`.
 - **Charts** must be readable without colour alone and show units.
 - **Docs** for users live in [BudgetGate/docs](https://github.com/BudgetGate/docs), not in this repo.
 - **Dependencies:** check that the existing stack can't do the job before adding one, and say why in the PR.
+
+## Download size
+
+CI compresses every file of the build and adds the sizes, with the change from the base branch, to the summary of the `Dashboard CI` run. It fails when the scripts, the styles or the other files (pages, pictures, fonts) together pass their limit in `.github/bundle-budget.json`, in bytes after gzip. The fonts loaded from Google Fonts are not part of the build, so they are not counted.
+
+If it fails:
+
+1. Run `npm run build` and `npm run size`. "Largest parts" lists the code each package adds, before it is minified and compressed.
+2. Compare that list with the one on `main`. The usual cause is a new dependency, or an import that pulls in a whole library.
+3. Use a smaller import, do without the package, or load the code later with `import()`.
+4. If the growth is worth it, raise the limit in the same PR and say why.
 
 ## Malware scan
 
