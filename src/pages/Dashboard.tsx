@@ -14,7 +14,9 @@ import { EmptyScreen, ErrorScreen, LoadingScreen, RateLimitedScreen } from '../c
 import StatusCards from '../components/StatusCards';
 import TelemetryGuide from '../components/TelemetryGuide';
 import TrendAlerts from '../components/TrendAlerts';
+import SingleSnapshotGuide from '../components/SingleSnapshotGuide';
 import { capRuleApplies, findTrends } from '../trends';
+import { clearRecentSources, forgetRecentSource, loadRecentSources, rememberRecentSource } from '../recentSources';
 import { useHistory } from '../useHistory';
 import type { FetchInfo, HistoryState } from '../useHistory';
 import type { MetricSeries } from '../components/MetricChart';
@@ -129,6 +131,8 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
         </div>
       )}
 
+      {snapshots.length === 1 && <SingleSnapshotGuide snapshot={snapshots[0]} />}
+
       {fetchInfo && (
         <p role="status" aria-label="Fetch time" className="text-[10px] text-[#00ff9d]/60 uppercase mb-4 flex items-center gap-2">
           <Clock className="w-3 h-3 shrink-0" />
@@ -142,10 +146,11 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
       <StatusCards
         latestSnapshot={snapshots[snapshots.length - 1]}
         hasRegression={hasRegression}
+        hasComparison={snapshots.length >= 2}
         functionCount={allFunctions.length}
       />
 
-      <TrendAlerts trends={trends} capRuleApplies={capRuleUsable} onSelect={onSelect} />
+      <TrendAlerts trends={trends} capRuleApplies={capRuleUsable} snapshotCount={snapshots.length} onSelect={onSelect} />
 
       {/* Charts Section */}
       <div className="glass-panel overflow-hidden">
@@ -289,6 +294,17 @@ function Dashboard() {
   // Loading a source, or the same one again, shows the whole history.
   const applySource = useCallback((next: string) => { setRange(null); load(next); }, [load]);
 
+  // Sources that loaded, kept in this browser only. A source is remembered once it loads.
+  const [recentSources, setRecentSources] = useState<string[]>(() => loadRecentSources());
+  const loaded = state.status === 'ready' || state.status === 'empty';
+  const [rememberedSource, setRememberedSource] = useState('');
+  if (source && loaded && rememberedSource !== source) {
+    setRememberedSource(source);
+    setRecentSources(current => rememberRecentSource(source, current));
+  }
+  const removeRecent = useCallback((url: string) => setRecentSources(current => forgetRecentSource(url, current)), []);
+  const clearRecent = useCallback(() => setRecentSources(clearRecentSources()), []);
+
   const content = (current: HistoryState) => {
     switch (current.status) {
       case 'loading': return <LoadingScreen />;
@@ -314,7 +330,7 @@ function Dashboard() {
 
   return (
     <div className="min-h-screen p-4 md:p-8 relative z-10 selection:bg-[#00ff9d] selection:text-black">
-      <Header onApplySource={applySource} />
+      <Header onApplySource={applySource} recentSources={recentSources} onRemoveRecent={removeRecent} onClearRecent={clearRecent} />
 
       <main className="max-w-7xl mx-auto space-y-8 relative z-10 font-mono">
         {content(state)}

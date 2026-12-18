@@ -24,5 +24,6 @@ history.json on the repo's history branch          the browser
 
 - **No backend and no database.** The history is a public file the Action already writes, so the site is static (Vite build on Vercel) and holds nothing of its own.
 - **No tokens in the browser.** Anything in a `VITE_*` variable ships to every visitor, so the dashboard only reads public files and handles unauthenticated rate limits visibly instead.
+- **Recent sources stay local.** Successfully loaded URLs are kept in this browser's `localStorage` (last 5), filtered so userinfo and token-like queries are never stored; blocked storage is ignored, and the list can be cleared in the UI.
 - **Gaps instead of guesses.** A missing measurement is drawn as a gap, so a chart never shows a value that was not measured.
 - **Strict headers.** `vercel.json` sends a Content Security Policy, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer` and a `Permissions-Policy`.
