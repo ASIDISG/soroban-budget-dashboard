@@ -1,5 +1,5 @@
 import { useState, useMemo, useCallback } from 'react';
-import { Zap, ChevronDown, Clock, FlaskConical } from 'lucide-react';
+import { Zap, Clock, FlaskConical } from 'lucide-react';
 import type { SnapshotHistory } from '../api';
 import { comparisonRows, functionHistory, functionKey, functionSummaries, hasCpuRegression, MAX_COMPARED, METRIC_KEYS, toChartPoints, toRelativePoints } from '../metrics';
 import type { MetricKey } from '../metrics';
@@ -7,6 +7,7 @@ import Header from '../components/Header';
 import HistoryRange from '../components/HistoryRange';
 import type { IndexRange } from '../components/HistoryRange';
 import MetricChart from '../components/MetricChart';
+import FunctionPicker from '../components/FunctionPicker';
 import StackedChart from '../components/StackedChart';
 import { FunctionHistoryTable, FunctionsTable } from '../components/FunctionTables';
 import { EmptyScreen, ErrorScreen, LoadingScreen, RateLimitedScreen } from '../components/StateScreens';
@@ -56,10 +57,11 @@ interface HistoryViewProps {
   // Charts show percent change since the first visible snapshot instead of absolute values.
   relative: boolean;
   onRelativeChange: (relative: boolean) => void;
+  sourceKey: string;
 }
 
 // The loaded history, which has at least one snapshot.
-function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChange, range, onRangeChange, relative, onRelativeChange }: HistoryViewProps) {
+function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChange, range, onRangeChange, relative, onRelativeChange, sourceKey }: HistoryViewProps) {
   const { snapshots } = history;
   // A range from another history may not fit this one.
   const visibleRange = useMemo<IndexRange>(
@@ -162,31 +164,18 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
               {selectedFunction === 'all'
                 ? '> Aggregate cost across all vectors'
                 : selectedFunction === null
-                  ? `> Comparing: ${selection.join(', ')}`
-                  : `> Vector footprint: ${selectedFunction}`}
+                  ? <>&gt; Comparing: <span className="normal-case">{selection.join(', ')}</span></>
+                  : <>&gt; Vector footprint: <span className="normal-case">{selectedFunction}</span></>}
             </p>
           </div>
 
-          <div className="flex items-center gap-3 w-full sm:w-auto">
-            <label htmlFor="function-select" className="text-xs text-[#00ff9d] font-bold uppercase tracking-widest">FILTER_VECTOR:</label>
-            <div className="relative w-full sm:w-64">
-              <select
-                id="function-select"
-                value={selectedFunction ?? ''}
-                onChange={(e) => onSelect(e.target.value)}
-                className="glass-input text-[#00ff9d] text-xs block w-full p-2 pr-10 outline-none appearance-none cursor-pointer uppercase font-mono"
-              >
-                {selectedFunction === null && (
-                  <option value="" disabled className="bg-[#030303]">{selection.length} VECTORS COMPARED</option>
-                )}
-                <option value="all" className="bg-[#030303]">* ALL_VECTORS (AGGREGATE)</option>
-                {allFunctions.map(fn => (
-                  <option key={fn} value={fn} className="bg-[#030303]">{'>'} {fn}</option>
-                ))}
-              </select>
-              <ChevronDown className="w-4 h-4 text-[#00ff9d] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            </div>
-          </div>
+          <FunctionPicker
+            summaries={summaries}
+            selection={selection}
+            maxCompared={MAX_COMPARED}
+            onToggle={toggleCompared}
+            onSelectAll={showAllFunctions}
+          />
         </div>
 
         {allFunctions.length > 1 && (
@@ -282,7 +271,7 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
           </>
         )}
         {selectedFunction === 'all' ? (
-          <FunctionsTable summaries={summaries} onSelect={onSelect} />
+          <FunctionsTable summaries={summaries} onSelect={onSelect} sourceKey={sourceKey} />
         ) : (
           selectedHistories.map(h => (
             <FunctionHistoryTable key={h.name} name={h.name} rows={h.rows} onBack={showAllFunctions} />
@@ -329,6 +318,7 @@ function Dashboard() {
           isSample={!source}
           selection={selection}
           onSelectionChange={setSelection}
+          sourceKey={source || 'sample-data'}
           range={range}
           onRangeChange={setRange}
           relative={relative}
