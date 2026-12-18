@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
 import type { SnapshotHistory } from './api';
-import { useHistory } from './useHistory';
+import { useHistory, useSecondHistory } from './useHistory';
 
 vi.mock('./api', async () => {
   const actual = await vi.importActual<typeof import('./api')>('./api');
@@ -110,5 +110,45 @@ describe('useHistory', () => {
     await act(async () => requests[0].resolve(historyOf('a')));
     expect(result.current.source).toBe('https://example.test/b.json');
     expect(result.current.state).toMatchObject({ status: 'ready', history: historyOf('b') });
+  });
+});
+
+describe('useSecondHistory', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.mocked(api.githubFetchInfo).mockReturnValue(info);
+  });
+
+  it('loads nothing until a source is given', () => {
+    const { result } = renderHook(() => useSecondHistory());
+    expect(result.current).toMatchObject({ source: null, state: null });
+    expect(fetchHistory).not.toHaveBeenCalled();
+  });
+
+  it('loads a source, keeps a failure to itself, and clears', async () => {
+    const requests = controlledFetches();
+    const { result } = renderHook(() => useSecondHistory());
+
+    act(() => result.current.load('https://example.test/b.json'));
+    expect(result.current).toMatchObject({ source: 'https://example.test/b.json', state: { status: 'loading' } });
+    await act(async () => requests[0].reject(new Error('broken')));
+    expect(result.current.state).toMatchObject({ status: 'failed', error: { message: 'broken' } });
+
+    act(() => result.current.load('https://example.test/c.json'));
+    await act(async () => requests[1].resolve(historyOf('c')));
+    expect(result.current.state).toEqual({ status: 'ready', history: historyOf('c'), fetchInfo: null });
+
+    act(() => result.current.clear());
+    expect(result.current).toMatchObject({ source: null, state: null });
+    expect(fetchHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores an answer that arrives after clearing', async () => {
+    const requests = controlledFetches();
+    const { result } = renderHook(() => useSecondHistory());
+    act(() => result.current.load('https://example.test/b.json'));
+    act(() => result.current.clear());
+    await act(async () => requests[0].resolve(historyOf('b')));
+    expect(result.current.state).toBeNull();
   });
 });

@@ -428,7 +428,7 @@ describe('Dashboard App UI Component', () => {
       fireEvent.change(picker, { target: { value: name } });
       fireEvent.keyDown(picker, { key: 'Enter' });
     };
-    const chartTitles = () => screen.getAllByRole('region').map(r => r.getAttribute('aria-label')).filter(n => !/^(History of|History range|Functions|Function changes|Top movers|Trend alerts)/.test(n ?? ''));
+    const chartTitles = () => screen.getAllByRole('region').map(r => r.getAttribute('aria-label')).filter(n => !/^(History of|History range|Functions|Function changes|Top movers|Trend alerts|Compare projects)/.test(n ?? ''));
 
     it('draws one chart per metric with the selected functions, and a history table for each', async () => {
       fetchHistory.mockResolvedValue(history);
@@ -967,5 +967,155 @@ describe('Dashboard App UI Component', () => {
       const changes = await screen.findByRole('region', { name: 'Function changes' });
       expect(within(changes).getByText('No functions were added or removed across the recorded commits.')).toBeInTheDocument();
     });
+  });
+});
+
+describe('comparing two projects', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.localStorage.clear();
+  });
+
+  const SECOND = 'https://example.test/token-b/history.json';
+  const projectA: SnapshotHistory = {
+    snapshots: [snapshot('a000001', [fn('transfer', 1000)]), snapshot('a000002', [fn('transfer', 1200), fn('mint', 500), fn('burn', 300)])],
+  };
+  const projectB: SnapshotHistory = {
+    snapshots: [{ ...snapshot('b000001', [{ ...fn('transfer', 900), read_bytes: 144 }, fn('mint', 750), fn('approve', 0)]), schema_version: '2.0' }],
+  };
+
+  // The page's own source loads project A; the second source loads whatever `second` gives.
+  const sources = (second: () => Promise<SnapshotHistory>) =>
+    fetchHistory.mockImplementation(source => (source === SECOND ? second() : Promise.resolve(projectA)));
+
+  const loadSecond = async () => {
+    const section = await screen.findByRole('region', { name: 'Compare projects' });
+    fireEvent.change(within(section).getByLabelText('Second data source'), { target: { value: `  ${SECOND} ` } });
+    fireEvent.click(within(section).getByRole('button', { name: 'Compare' }));
+    return section;
+  };
+
+  // The rows of one pair: metric, A, B and the difference.
+  const pairRows = (section: HTMLElement, name: string) => {
+    const group = within(section).getByRole('rowheader', { name: new RegExp(`^${name}`) }).closest('tbody')!;
+    return within(group).getAllByRole('row').map(row => [...row.querySelectorAll('th[scope="row"], td')].map(c => c.textContent));
+  };
+
+  it('compares the latest values of functions with the same name', async () => {
+    sources(() => Promise.resolve(projectB));
+    render(<App />);
+    const section = await loadSecond();
+
+    expect(fetchHistory).toHaveBeenCalledWith(SECOND);
+    expect(await within(section).findByRole('table')).toBeInTheDocument();
+    expect(within(section).getByRole('group', { name: 'Project A' })).toHaveTextContent('A: Sample data');
+    expect(within(section).getByRole('group', { name: 'Project B' })).toHaveTextContent('B: example.test/…/history.json');
+    expect(within(section).getByRole('group', { name: 'Project B' })).toHaveTextContent('testnet · schema 2.0 · latest snapshot b000001');
+
+    expect(pairRows(section, 'mint')[0]).toEqual(['CPU instructions', '500', '750', '+50%']);
+    expect(pairRows(section, 'transfer')).toEqual([
+      ['CPU instructions', '1,200', '900', '-25%'],
+      // From 0 there is no percentage.
+      ['Read bytes', '0', '144', 'no % of 0'],
+      ['Write bytes', '0', '0', '±0%'],
+      // Schema 1.0 has no entry counts: unknown, never 0.
+      ['All entries', 'not reported', 'not reported', 'not comparable'],
+      ['Read-write entries', 'not reported', 'not reported', 'not comparable'],
+    ]);
+    expect(section).toHaveTextContent('Only in A: burn. Only in B: approve.');
+    expect(section).toHaveTextContent('Different snapshot versions: A is schema 1.0, B is schema 2.0.');
+    expect(section).toHaveTextContent('Snapshots do not record the protocol version');
+    // The page's own view is unchanged.
+    expect(screen.getByRole('region', { name: 'Functions' })).toBeInTheDocument();
+  });
+
+  it('pairs other functions by hand, and unpairs them', async () => {
+    sources(() => Promise.resolve(projectB));
+    render(<App />);
+    const section = await loadSecond();
+    await within(section).findByRole('table');
+
+    fireEvent.click(within(section).getByRole('button', { name: 'Pair by hand' }));
+    expect(pairRows(section, 'burn ↔ approve')[0]).toEqual(['CPU instructions', '300', '0', '-100%']);
+    expect(within(section).getByRole('rowheader', { name: /^burn ↔ approve/ })).toHaveTextContent('paired by hand');
+    expect(within(section).queryByRole('button', { name: 'Pair by hand' })).not.toBeInTheDocument();
+    expect(section).not.toHaveTextContent('Only in');
+
+    fireEvent.click(within(section).getByRole('button', { name: 'Unpair burn and approve' }));
+    expect(within(section).queryByRole('rowheader', { name: /^burn ↔ approve/ })).not.toBeInTheDocument();
+    expect(section).toHaveTextContent('Only in A: burn. Only in B: approve.');
+  });
+
+  it('offers pairing by hand when no names match', async () => {
+    sources(() => Promise.resolve({ snapshots: [snapshot('b000001', [fn('deposit', 2000), fn('relay', 100)])] }));
+    render(<App />);
+    const section = await loadSecond();
+
+    expect(await within(section).findByText('No functions have the same name. Pair them by hand below.')).toBeInTheDocument();
+    fireEvent.change(within(section).getByLabelText('Function in A'), { target: { value: 'transfer' } });
+    fireEvent.change(within(section).getByLabelText('Function in B'), { target: { value: 'deposit' } });
+    fireEvent.click(within(section).getByRole('button', { name: 'Pair by hand' }));
+    expect(pairRows(section, 'transfer ↔ deposit')[0]).toEqual(['CPU instructions', '1,200', '2,000', '+66.7%']);
+  });
+
+  it('warns clearly when the projects were measured on different networks', async () => {
+    sources(() => Promise.resolve({ snapshots: [{ ...snapshot('b000001', [fn('mint', 500)]), network: 'mainnet' }] }));
+    render(<App />);
+    const section = await loadSecond();
+
+    const alerts = await within(section).findAllByRole('alert');
+    expect(alerts[0]).toHaveTextContent('Different networks: A was measured on testnet, B on mainnet.');
+  });
+
+  it('keeps the page as it is when the second source fails', async () => {
+    sources(() => Promise.reject(new Error('Failed to fetch history: HTTP 404')));
+    render(<App />);
+    const section = await loadSecond();
+
+    expect(await within(section).findByRole('alert')).toHaveTextContent('Could not be loaded: Failed to fetch history: HTTP 404');
+    expect(within(section).queryByRole('table')).not.toBeInTheDocument();
+    expect(within(section).getByRole('group', { name: 'Project A' })).toHaveTextContent('3 functions');
+    expect(screen.getByRole('region', { name: 'Functions' })).toBeInTheDocument();
+    expect(screen.queryByText(/SYSTEM_ERROR|Something went wrong/i)).not.toBeInTheDocument();
+  });
+
+  it('still loads the second source when the page\'s own source fails', async () => {
+    fetchHistory.mockImplementation(source => (source === SECOND ? Promise.resolve(projectB) : Promise.reject(new Error('Failed to fetch history: HTTP 500'))));
+    render(<App />);
+    const section = await loadSecond();
+
+    expect(await within(section).findByRole('group', { name: 'Project B' })).toHaveTextContent('3 functions');
+    expect(within(section).getByRole('group', { name: 'Project A' })).toHaveTextContent('Could not be loaded: Failed to fetch history: HTTP 500');
+    expect(within(section).queryByRole('table')).not.toBeInTheDocument();
+  });
+
+  it('removes the second source', async () => {
+    sources(() => Promise.resolve(projectB));
+    render(<App />);
+    const section = await loadSecond();
+    await within(section).findByRole('table');
+
+    fireEvent.click(within(section).getByRole('button', { name: 'Remove second source' }));
+    expect(within(section).queryByRole('table')).not.toBeInTheDocument();
+    expect(within(section).getByLabelText('Second data source')).toHaveValue('');
+    expect(within(section).getByRole('button', { name: 'Compare' })).toBeDisabled();
+  });
+});
+
+describe('comparing two projects: details', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.localStorage.clear();
+  });
+
+  it('shortens the commit and counts one function', async () => {
+    const long = '7de6fca98dba5d16f33f5193b203fcfcfe919348';
+    fetchHistory.mockImplementation(source => Promise.resolve(source ? { snapshots: [snapshot(long, [fn('bump', 1)])] } : { snapshots: [snapshot('a1', [fn('bump', 2)])] }));
+    render(<App />);
+    const section = await screen.findByRole('region', { name: 'Compare projects' });
+    fireEvent.change(within(section).getByLabelText('Second data source'), { target: { value: 'https://example.test/h.json' } });
+    fireEvent.click(within(section).getByRole('button', { name: 'Compare' }));
+    expect(await within(section).findByRole('group', { name: 'Project B' })).toHaveTextContent('latest snapshot 7de6fca, measured 2026-08-01T12:00:00Z · 1 function');
+    expect(within(section).getByRole('group', { name: 'Project B' })).not.toHaveTextContent(long);
   });
 });
