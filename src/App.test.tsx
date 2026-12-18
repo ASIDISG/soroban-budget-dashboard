@@ -1058,6 +1058,19 @@ describe('Dashboard App UI Component', () => {
       );
     });
 
+    it('opens a commit while comparing functions and leaves their values to the details panel', async () => {
+      fetchHistory.mockResolvedValue(history());
+      render(<App />);
+      fireEvent.click(await screen.findByRole('checkbox', { name: 'mint' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'burn' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Snapshot details' }));
+
+      // A single total would misstate a comparison, so only the commit is read out.
+      expect(screen.getByRole('status', { name: 'Selected commit' })).toHaveTextContent(/^Commit ccccccc selected\.$/);
+      const panel = screen.getByRole('dialog', { name: /Snapshot ccccccc/ });
+      expect(within(panel).getByRole('row', { name: /mint/ })).toHaveTextContent('120');
+    });
+
     it('re-renders each chart once when a commit is chosen or released, and not for the table marks', async () => {
       await openMintHistory();
       const before = chartRender.mock.calls.length;
