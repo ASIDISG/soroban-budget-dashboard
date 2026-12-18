@@ -63,7 +63,6 @@ function snapshot(commit: string, functions: SnapshotFunction[]): Snapshot {
 describe('Dashboard App UI Component', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    window.localStorage.clear();
   });
 
   it('shows loading state initially', () => {
@@ -116,12 +115,11 @@ describe('Dashboard App UI Component', () => {
     expect(screen.getByText('Clear')).toBeInTheDocument();
     expect(screen.getByText('SYS.LATEST_COMMIT').parentElement?.parentElement).toHaveTextContent('abc1234');
 
-    const picker = screen.getByRole('combobox', { name: /Function/i });
-    expect(picker).toHaveValue('All functions (aggregate)');
-    fireEvent.focus(picker);
-    expect(screen.getByRole('option', { name: 'All functions (aggregate)' })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'mint' })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'burn' })).toBeInTheDocument();
+    const select = screen.getByLabelText(/FILTER_VECTOR/i);
+    expect(select).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /ALL_VECTORS \(AGGREGATE\)/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /mint/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /burn/ })).toBeInTheDocument();
 
     expect(screen.getByText('Active')).toBeInTheDocument();
   });
@@ -284,86 +282,138 @@ describe('Dashboard App UI Component', () => {
     });
   });
 
-  describe('function picker', () => {
-    it('searches, sorts exact names, groups older functions and supports the keyboard', async () => {
-      fetchHistory.mockResolvedValue({
-        snapshots: [
-          snapshot('aaaaaaa1', [fn('oldFn', 70)]),
-          snapshot('bbbbbbb2', [fn('Zeta', 100), fn('alpha10', 100), fn('Mint', 100), fn('alpha2', 100), fn('mint', 100)]),
-        ],
-      });
+  describe('comparing functions', () => {
+    const names = ['mint', 'burn', 'swap', 'deposit', 'withdraw', 'claim'];
+    const history: SnapshotHistory = {
+      snapshots: [
+        snapshot('aaaaaaa1', names.map((name, i) => fn(name, 100 * (i + 1)))),
+        snapshot('bbbbbbb2', names.filter(n => n !== 'swap').map((name, i) => fn(name, 110 * (i + 1)))),
+      ],
+    };
+    const compare = (name: string) => fireEvent.click(screen.getByRole('checkbox', { name }));
+    const chartTitles = () => screen.getAllByRole('region').map(r => r.getAttribute('aria-label')).filter(n => !/^(History of|Functions|Trend alerts)/.test(n ?? ''));
+
+    it('draws one chart per metric with the selected functions, and a history table for each', async () => {
+      fetchHistory.mockResolvedValue(history);
       render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
 
-      const picker = await screen.findByRole('combobox', { name: /Function/i });
-      fireEvent.focus(picker);
+      compare('swap');
+      compare('deposit');
+      compare('mint');
 
-      const listbox = screen.getByRole('listbox', { name: 'Functions' });
-      expect(within(listbox).getAllByRole('option').map(option => option.textContent)).toEqual([
-        'All functions (aggregate)',
-        'alpha2',
-        'alpha10',
-        'Mint',
-        'mint',
-        'Zeta',
-        'oldFn',
-      ]);
-      expect(within(listbox).getByRole('group', { name: 'In latest snapshot' })).toBeInTheDocument();
-      expect(within(listbox).getByRole('group', { name: 'Not in latest snapshot' })).toBeInTheDocument();
+      expect(chartTitles()).toEqual(['CPU instructions', 'Read bytes', 'Write bytes', 'All footprint entries', 'Read-write footprint entries']);
+      expect(screen.getByText('> Comparing: swap, deposit, mint')).toBeInTheDocument();
+      expect(screen.getByLabelText(/FILTER_VECTOR/i)).toHaveValue('');
+      expect(screen.getByRole('option', { name: '3 VECTORS COMPARED' })).toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: 'Functions' })).not.toBeInTheDocument();
+      for (const name of ['swap', 'deposit', 'mint']) {
+        expect(screen.getByRole('region', { name: `History of ${name}` })).toBeInTheDocument();
+      }
+      // swap is missing from the second snapshot: a gap in its table, never a 0.
+      const swapRows = within(screen.getByRole('region', { name: 'History of swap' })).getAllByRole('row').slice(1);
+      expect(swapRows[0]).toHaveTextContent('Not in this snapshot');
+    });
 
-      fireEvent.change(picker, { target: { value: 'ALP' } });
-      expect(within(screen.getByRole('listbox', { name: 'Functions' })).getAllByRole('option').map(option => option.textContent)).toEqual([
-        'alpha2',
-        'alpha10',
-      ]);
-      fireEvent.keyDown(picker, { key: 'ArrowDown' });
-      fireEvent.keyDown(picker, { key: 'Enter' });
+    it('allows at most five functions at once', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
 
-      expect(screen.getByRole('region', { name: 'History of alpha10' })).toBeInTheDocument();
-      expect(picker).toHaveValue('alpha10');
-      expect(screen.queryByRole('listbox', { name: 'Functions' })).not.toBeInTheDocument();
+      names.slice(0, 5).forEach(compare);
 
-      fireEvent.focus(picker);
-      fireEvent.change(picker, { target: { value: 'zzz' } });
-      expect(screen.getByRole('option', { name: 'No functions match your search.' })).toBeInTheDocument();
-      fireEvent.keyDown(picker, { key: 'Escape' });
-      expect(picker).toHaveValue('alpha10');
-      expect(screen.queryByRole('listbox', { name: 'Functions' })).not.toBeInTheDocument();
+      expect(screen.getByRole('checkbox', { name: 'claim' })).toBeDisabled();
+      expect(screen.getByRole('checkbox', { name: 'mint' })).toBeEnabled();
+      compare('mint');
+      expect(screen.getByRole('checkbox', { name: 'claim' })).toBeEnabled();
+    });
+
+    it('goes back to one function or to all as before', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      compare('mint');
+      // One ticked function is the same view as picking it in the filter.
+      expect(screen.getByLabelText(/FILTER_VECTOR/i)).toHaveValue('mint');
+      expect(chartTitles()).toEqual(['CPU instructions', 'Ledger bytes', 'Footprint entries']);
+      compare('burn');
+      expect(chartTitles()).toHaveLength(5);
+      compare('mint');
+      expect(screen.getByLabelText(/FILTER_VECTOR/i)).toHaveValue('burn');
+      expect(screen.getByRole('region', { name: 'History of burn' })).toBeInTheDocument();
+
+      compare('mint');
+      fireEvent.change(screen.getByLabelText(/FILTER_VECTOR/i), { target: { value: 'all' } });
+      expect(chartTitles()).toEqual(['CPU instructions', 'Ledger bytes', 'Footprint entries']);
+      expect(screen.getByRole('region', { name: 'Functions' })).toBeInTheDocument();
+      expect(screen.getByRole('checkbox', { name: 'mint' })).not.toBeChecked();
+    });
+
+    it('has no compare control for a single function', async () => {
+      fetchHistory.mockResolvedValue({ snapshots: [snapshot('abc1234', [fn('mint', 100)])] });
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
     });
   });
 
-  describe('grouping by contract', () => {
-    it('is off by default, groups foldably, and is remembered for the source', async () => {
-      fetchHistory.mockResolvedValue({
-        snapshots: [
-          snapshot('aaaaaaa1', [fn('vault_deposit', 100), fn('vault_withdraw', 100), fn('token_mint', 100), fn('plain', 100)]),
-          snapshot('bbbbbbb2', [fn('vault_deposit', 150), fn('vault_withdraw', 80), fn('token_mint', 100), fn('plain', 100)]),
-        ],
-      });
-      const { unmount } = render(<App />);
+  describe('stacked by function', () => {
+    const names = ['swap', 'deposit', 'withdraw', 'mint', 'burn', 'claim', 'init'];
+    const history: SnapshotHistory = {
+      snapshots: [snapshot('aaaaaaa1', names.map((name, i) => fn(name, 1000 - 100 * i)))],
+    };
 
-      const grouping = await screen.findByLabelText(/Group by contract/i);
-      expect(grouping).toHaveValue('');
-      expect(screen.queryByText(/Largest change:/)).not.toBeInTheDocument();
-
-      fireEvent.change(grouping, { target: { value: '_' } });
-
-      const table = screen.getByRole('region', { name: 'Functions' });
-      expect(within(table).getByText('vault')).toBeInTheDocument();
-      expect(within(table).getByText(/2 functions · Largest change: vault_deposit CPU instructions \+50%/)).toBeInTheDocument();
-      expect(within(table).getByText('token')).toBeInTheDocument();
-      expect(within(table).getByText(/1 function · Largest change: token_mint CPU instructions ±0%/)).toBeInTheDocument();
-      expect(within(table).getByText('Ungrouped functions')).toBeInTheDocument();
-      expect(within(table).getByRole('button', { name: 'Show history of plain' })).toBeInTheDocument();
-
-      const vaultGroup = within(table).getByText('vault').closest('details');
-      expect(vaultGroup).toHaveAttribute('open');
-      fireEvent.click(within(table).getByText('vault'));
-      expect(vaultGroup).not.toHaveAttribute('open');
-
-      unmount();
+    it('shows a stacked chart per metric with all functions, and says what the total is', async () => {
+      fetchHistory.mockResolvedValue(history);
       render(<App />);
-      expect(await screen.findByLabelText(/Group by contract/i)).toHaveValue('_');
-      expect(screen.getByText(/Largest change: vault_deposit CPU instructions \+50%/)).toBeInTheDocument();
+      await screen.findByText('RESOURCE_TELEMETRY');
+      expect(screen.getByRole('button', { name: 'Total' })).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.queryByRole('note', { name: 'Stacked total' })).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'By function' }));
+
+      expect(screen.getByRole('button', { name: 'By function' })).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByRole('note', { name: 'Stacked total' })).toHaveTextContent('It is not the cost of one transaction.');
+      for (const title of ['CPU instructions', 'Read bytes', 'Write bytes', 'All footprint entries', 'Read-write footprint entries']) {
+        expect(screen.getByRole('region', { name: `${title} by function` })).toBeInTheDocument();
+      }
+      expect(screen.queryByRole('region', { name: 'Ledger bytes' })).not.toBeInTheDocument();
+      expect(screen.getByRole('region', { name: 'Functions' })).toBeInTheDocument();
+      // fn() builds schema 1.0 functions, which have no entry counts.
+      expect(screen.getByRole('region', { name: 'All footprint entries by function' })).toHaveTextContent('Not reported in these snapshots.');
+    });
+
+    it('lists the functions grouped as other and opens the group', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      fireEvent.click(screen.getByRole('button', { name: 'By function' }));
+
+      const cpu = screen.getByRole('region', { name: 'CPU instructions by function' });
+      expect(cpu).toHaveTextContent('Other: claim, init.');
+      const toggle = within(cpu).getByRole('button', { name: 'Show each one' });
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+      fireEvent.click(toggle);
+      expect(cpu).toHaveTextContent('Shown one by one: claim, init.');
+      expect(within(cpu).getByRole('button', { name: 'Group as other' })).toHaveAttribute('aria-expanded', 'true');
+    });
+
+    it('is only offered with all functions selected, and Total goes back to the sum', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      fireEvent.click(screen.getByRole('button', { name: 'By function' }));
+
+      fireEvent.change(screen.getByLabelText(/FILTER_VECTOR/i), { target: { value: 'mint' } });
+      expect(screen.queryByRole('button', { name: 'By function' })).not.toBeInTheDocument();
+      expect(screen.getByRole('region', { name: 'Ledger bytes' })).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText(/FILTER_VECTOR/i), { target: { value: 'all' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Total' }));
+      expect(screen.getByRole('region', { name: 'Ledger bytes' })).toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: 'CPU instructions by function' })).not.toBeInTheDocument();
     });
   });
 
@@ -401,22 +451,19 @@ describe('Dashboard App UI Component', () => {
       expect(rows.map(r => within(r).getByRole('rowheader').textContent)).toEqual(['bbbbbbb', 'aaaaaaa']);
       expect(rows[0]).toHaveTextContent('Not in this snapshot');
       expect(rows[1]).toHaveTextContent('70');
-      expect(screen.getByRole('combobox', { name: /Function/i })).toHaveValue('old');
+      expect(screen.getByLabelText(/FILTER_VECTOR/i)).toHaveValue('old');
       expect(screen.queryByRole('region', { name: 'Functions' })).not.toBeInTheDocument();
 
       fireEvent.click(screen.getByRole('button', { name: 'All functions' }));
       expect(screen.getByRole('region', { name: 'Functions' })).toBeInTheDocument();
-      expect(screen.getByRole('combobox', { name: /Function/i })).toHaveValue('All functions (aggregate)');
+      expect(screen.getByLabelText(/FILTER_VECTOR/i)).toHaveValue('all');
     });
 
     it('shows the history when a function is picked in the filter', async () => {
       fetchHistory.mockResolvedValue(history);
       render(<App />);
 
-      const picker = await screen.findByRole('combobox', { name: /Function/i });
-      fireEvent.focus(picker);
-      fireEvent.change(picker, { target: { value: 'min' } });
-      fireEvent.keyDown(picker, { key: 'Enter' });
+      fireEvent.change(await screen.findByLabelText(/FILTER_VECTOR/i), { target: { value: 'mint' } });
 
       const rows = within(screen.getByRole('region', { name: 'History of mint' })).getAllByRole('row').slice(1);
       expect(rows[0]).toHaveTextContent('150+50%');

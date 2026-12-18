@@ -6,15 +6,6 @@ export const METRIC_KEYS: MetricKey[] = ['cpu_instructions', 'read_bytes', 'writ
 
 export type ChartPoint = { commit: string } & Record<MetricKey, number | null>;
 
-// Sensible ordering for case-sensitive function names: alphabetical and numeric-aware
-// (fn2 before fn10), ignoring case first and using the exact spelling to break ties,
-// so names that differ only by case stay distinct and in a stable order.
-export function compareFunctionNames(a: string, b: string): number {
-  const folded = a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
-  if (folded !== 0) return folded;
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
 function valueOf(fn: SnapshotFunction, key: MetricKey): number | null {
   const value = fn[key];
   return typeof value === 'number' ? value : null;
@@ -158,66 +149,72 @@ export function functionSummaries(snapshots: Snapshot[]): FunctionSummary[] {
   });
 }
 
-// Separators a project may use between a contract name and a function name. A snapshot
-// has no contract field, so grouping by the text before the first separator is only an
-// inference from the name and must stay a display choice.
-export type FunctionGroupSeparator = '_' | '.' | '/' | '::';
+// Chart rows keyed by series: `commit` is the x-axis label, every other key one series.
+export type SeriesRow = { commit: string; [series: string]: string | number | null };
 
-export interface LargestFunctionChange {
-  functionName: string;
-  metric: MetricKey;
-  changePct: number;
+// The most functions one comparison draws; more lines than this stop being readable.
+export const MAX_COMPARED = 5;
+
+// Series keys carry a prefix so a function called `commit` cannot overwrite the x-axis label.
+export function functionKey(name: string): string {
+  return `fn:${name}`;
 }
 
-export interface FunctionGroup {
-  name: string;
-  summaries: FunctionSummary[];
-  // The largest known percentage change in the group, by absolute value; null when no
-  // function in the group has a known change. Unknown changes never count as 0.
-  largestChange: LargestFunctionChange | null;
+// One row per snapshot with the metric for each named function, as metricValue gives it for that
+// function alone, so a gap in one function's history stays a gap.
+export function comparisonRows(snapshots: Snapshot[], names: string[], key: MetricKey): SeriesRow[] {
+  return snapshots.map(snapshot => {
+    const row: SeriesRow = { commit: snapshot.commit_sha.substring(0, 7) };
+    for (const name of names) row[functionKey(name)] = metricValue(snapshot, name, key);
+    return row;
+  });
 }
 
-export interface GroupedFunctionSummaries {
-  groups: FunctionGroup[];
-  ungrouped: FunctionSummary[];
+// The largest functions a stack names on its own; the rest are grouped as 'other'.
+export const STACK_NAMED = 5;
+export const OTHER_KEY = 'other';
+
+export interface StackPart {
+  key: string;
+  label: string;
+  // The functions the part adds up: one, or several for 'other'.
+  members: string[];
 }
 
-export function groupFunctionSummaries(
-  summaries: FunctionSummary[],
-  separator: FunctionGroupSeparator,
-): GroupedFunctionSummaries {
-  const byGroup = new Map<string, FunctionSummary[]>();
-  const ungrouped: FunctionSummary[] = [];
+export interface StackedSeries {
+  parts: StackPart[];
+  rows: SeriesRow[];
+  // The functions that are grouped as 'other' unless the group is opened; empty when none are.
+  grouped: string[];
+}
 
-  for (const summary of summaries) {
-    const index = summary.name.indexOf(separator);
-    if (index <= 0 || index + separator.length >= summary.name.length) {
-      ungrouped.push(summary);
-      continue;
+// Each function's part of metricValue(snapshot, 'all', key). A snapshot whose total is unknown is a
+// gap for every part, so the stack never shows a partial total; a function absent from a snapshot
+// has no part there. Parts are ordered by their sum over the history, largest first, so the order is
+// the same at every commit. Grouping one function alone as 'other' would hide it for nothing.
+export function stackedSeries(snapshots: Snapshot[], key: MetricKey, openOther: boolean): StackedSeries {
+  const sums = new Map<string, number>();
+  const known = snapshots.map(snapshot => metricValue(snapshot, 'all', key) !== null);
+  snapshots.forEach((snapshot, i) => {
+    if (!known[i]) return;
+    // A known total means every value in the snapshot is a number.
+    for (const fn of snapshot.functions) sums.set(fn.name, (sums.get(fn.name) ?? 0) + (valueOf(fn, key) ?? 0));
+  });
+  const ranked = [...sums.keys()].sort((a, b) => (sums.get(b) ?? 0) - (sums.get(a) ?? 0) || a.localeCompare(b));
+  const grouped = ranked.length > STACK_NAMED + 1 ? ranked.slice(STACK_NAMED) : [];
+  const named = openOther || grouped.length === 0 ? ranked : ranked.slice(0, STACK_NAMED);
+
+  const parts: StackPart[] = named.map(name => ({ key: functionKey(name), label: name, members: [name] }));
+  if (!openOther && grouped.length > 0) parts.push({ key: OTHER_KEY, label: `other (${grouped.length})`, members: grouped });
+
+  const rows = snapshots.map((snapshot, i) => {
+    const row: SeriesRow = { commit: snapshot.commit_sha.substring(0, 7) };
+    for (const part of parts) {
+      // Repeated names are each in the total, so their part adds every entry with the name.
+      const entries = known[i] ? snapshot.functions.filter(fn => part.members.includes(fn.name)) : [];
+      row[part.key] = entries.length > 0 ? entries.reduce((total, fn) => total + (valueOf(fn, key) ?? 0), 0) : null;
     }
-    const groupName = summary.name.slice(0, index);
-    const group = byGroup.get(groupName);
-    if (group) group.push(summary);
-    else byGroup.set(groupName, [summary]);
-  }
-
-  const byFunctionName = (a: FunctionSummary, b: FunctionSummary) => compareFunctionNames(a.name, b.name);
-  const groups = [...byGroup.entries()]
-    .sort(([a], [b]) => compareFunctionNames(a, b))
-    .map(([name, groupSummaries]) => {
-      const sorted = [...groupSummaries].sort(byFunctionName);
-      let largestChange: LargestFunctionChange | null = null;
-      for (const summary of sorted) {
-        for (const metric of METRIC_KEYS) {
-          const changePct = summary.latest.changePct[metric];
-          if (changePct === null) continue;
-          if (!largestChange || Math.abs(changePct) > Math.abs(largestChange.changePct)) {
-            largestChange = { functionName: summary.name, metric, changePct };
-          }
-        }
-      }
-      return { name, summaries: sorted, largestChange };
-    });
-
-  return { groups, ungrouped: [...ungrouped].sort(byFunctionName) };
+    return row;
+  });
+  return { parts, rows, grouped };
 }
