@@ -16,8 +16,13 @@ interface PickerSection {
 
 interface FunctionPickerProps {
   summaries: FunctionSummary[];
-  selectedFunction: string;
-  onSelect: (name: string) => void;
+  // The same selection the Compare ticks edit: empty is all functions, one name is
+  // that function alone, several are compared. Choosing a function here ticks or
+  // unticks it, so the picker and the ticks are one way of choosing, not two.
+  selection: string[];
+  maxCompared: number;
+  onToggle: (name: string) => void;
+  onSelectAll: () => void;
 }
 
 const ALL_FUNCTIONS: PickerOption = { value: 'all', label: 'All functions (aggregate)' };
@@ -25,7 +30,7 @@ const ALL_FUNCTIONS: PickerOption = { value: 'all', label: 'All functions (aggre
 // Searchable function selector following the ARIA combobox pattern: focus stays in the
 // text input, the highlighted option is exposed with aria-activedescendant, and the
 // listbox groups functions from the latest snapshot separately from older ones.
-function FunctionPicker({ summaries, selectedFunction, onSelect }: FunctionPickerProps) {
+function FunctionPicker({ summaries, selection, maxCompared, onToggle, onSelectAll }: FunctionPickerProps) {
   const listboxId = useId();
   const hintId = useId();
   const [open, setOpen] = useState(false);
@@ -59,13 +64,17 @@ function FunctionPicker({ summaries, selectedFunction, onSelect }: FunctionPicke
   }, [summaries, query]);
 
   const options = useMemo(() => sections.flatMap(section => section.options), [sections]);
-  const selectedLabel = selectedFunction === 'all' ? ALL_FUNCTIONS.label : selectedFunction;
+  const selectedLabel = selection.length === 0
+    ? ALL_FUNCTIONS.label
+    : selection.length === 1
+      ? selection[0]
+      : `${selection.length} functions compared`;
   const activeOption = options[activeIndex];
 
   const openList = () => {
     if (open) return;
     setQuery('');
-    setActiveIndex(Math.max(0, options.findIndex(option => option.value === selectedFunction)));
+    setActiveIndex(Math.max(0, options.findIndex(option => option.value === (selection[0] ?? 'all'))));
     setOpen(true);
   };
 
@@ -74,9 +83,16 @@ function FunctionPicker({ summaries, selectedFunction, onSelect }: FunctionPicke
     setQuery(null);
   };
 
+  const isSelected = (option: PickerOption) =>
+    option.value === 'all' ? selection.length === 0 : selection.includes(option.value);
+  // A function that is not ticked cannot be added once the comparison is full.
+  const isDisabled = (option: PickerOption) =>
+    option.value !== 'all' && !selection.includes(option.value) && selection.length >= maxCompared;
+
   const choose = (option: PickerOption | undefined) => {
-    if (!option) return;
-    onSelect(option.value);
+    if (!option || isDisabled(option)) return;
+    if (option.value === 'all') onSelectAll();
+    else onToggle(option.value);
     closeList();
   };
 
@@ -173,7 +189,7 @@ function FunctionPicker({ summaries, selectedFunction, onSelect }: FunctionPicke
         />
         <ChevronDown className="w-4 h-4 text-[#00ff9d] absolute right-3 top-3 pointer-events-none" aria-hidden="true" />
         <p id={hintId} className="text-[10px] text-[#00ff9d]/50 mt-1">
-          Type to search. Use the arrow keys and Enter to choose.
+          Type to search. Choosing a function ticks or unticks it for comparison (up to {maxCompared}); choose All functions for the aggregate.
         </p>
         {open && (
           <ul
@@ -192,21 +208,23 @@ function FunctionPicker({ summaries, selectedFunction, onSelect }: FunctionPicke
                 const renderedOptions = section.options.map((option, optionOffset) => {
                   const index = startIndex + optionOffset;
                   const active = index === activeIndex;
-                  const selected = option.value === selectedFunction;
+                  const selected = isSelected(option);
+                  const disabled = isDisabled(option);
                   return (
                     <li
                       key={option.value}
                       id={`${listboxId}-option-${index}`}
                       role="option"
                       aria-selected={selected}
+                      aria-disabled={disabled || undefined}
                       onMouseDown={event => {
                         event.preventDefault();
                         choose(option);
                       }}
                       onMouseEnter={() => setActiveIndex(index)}
-                      className={`flex cursor-pointer items-center justify-between gap-3 px-3 py-2 text-xs ${
-                        active ? 'bg-[#00ff9d]/20 text-white' : 'text-[#00ff9d]'
-                      }`}
+                      className={`flex items-center justify-between gap-3 px-3 py-2 text-xs ${
+                        disabled ? 'cursor-not-allowed text-[#00ff9d]/40' : 'cursor-pointer'
+                      } ${active && !disabled ? 'bg-[#00ff9d]/20 text-white' : disabled ? '' : 'text-[#00ff9d]'}`}
                     >
                       <span className="break-all">{option.label}</span>
                       {selected && <Check className="h-4 w-4 shrink-0" aria-hidden="true" />}
