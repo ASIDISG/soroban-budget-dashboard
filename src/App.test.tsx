@@ -428,7 +428,7 @@ describe('Dashboard App UI Component', () => {
       fireEvent.change(picker, { target: { value: name } });
       fireEvent.keyDown(picker, { key: 'Enter' });
     };
-    const chartTitles = () => screen.getAllByRole('region').map(r => r.getAttribute('aria-label')).filter(n => !/^(History of|History range|Functions|Function changes|Top movers|Trend alerts)/.test(n ?? ''));
+    const chartTitles = () => screen.getAllByRole('region').map(r => r.getAttribute('aria-label')).filter(n => !/^(History of|History range|Functions|Function changes|Release summary|Top movers|Trend alerts)/.test(n ?? ''));
 
     it('draws one chart per metric with the selected functions, and a history table for each', async () => {
       fetchHistory.mockResolvedValue(history);
@@ -967,5 +967,82 @@ describe('Dashboard App UI Component', () => {
       const changes = await screen.findByRole('region', { name: 'Function changes' });
       expect(within(changes).getByText('No functions were added or removed across the recorded commits.')).toBeInTheDocument();
     });
+  });
+});
+
+describe('release summary', () => {
+  const writeText = vi.fn();
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.localStorage.clear();
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'clipboard');
+  });
+
+  const threeReleases = () => ({
+    snapshots: [
+      snapshot('aaa1111', [fn('mint', 1000), fn('old_burn', 10)]),
+      snapshot('bbb2222', [fn('mint', 1200), fn('old_burn', 10)]),
+      snapshot('ccc3333', [fn('mint', 900), fn('swap', 50)]),
+    ],
+  });
+
+  it('summarises the first to the latest snapshot by default', async () => {
+    fetchHistory.mockResolvedValue(threeReleases());
+    render(<App />);
+
+    const section = await screen.findByRole('region', { name: 'Release summary' });
+    expect(within(section).getByLabelText('Release summary start')).toHaveDisplayValue('#1 · aaa1111 · 2026-08-01');
+    expect(within(section).getByLabelText('Release summary end')).toHaveDisplayValue('#3 · ccc3333 · 2026-08-01');
+    const text = within(section).getByLabelText('Release summary text').textContent ?? '';
+    expect(text).toContain('**Contract cost from aaa1111 (2026-08-01) to ccc3333 (2026-08-01)**');
+    expect(text).toContain('Network: testnet. Values come from Budget Gate, which simulates each call');
+    expect(text).toContain('Source: the built-in sample data (example numbers, not measurements).');
+    expect(text).toContain('cheaper: mint −10% (1,000 → 900)');
+    expect(text).toContain('- **Added:** swap.');
+    expect(text).toContain('- **Removed:** old\\_burn.');
+  });
+
+  it('follows the picked ends and refuses a start that is not older', async () => {
+    fetchHistory.mockResolvedValue(threeReleases());
+    render(<App />);
+
+    const section = await screen.findByRole('region', { name: 'Release summary' });
+    fireEvent.change(within(section).getByLabelText('Release summary end'), { target: { value: '1' } });
+    expect(within(section).getByLabelText('Release summary text')).toHaveTextContent('dearer: mint +20% (1,000 → 1,200)');
+    expect(within(section).getByLabelText('Release summary text')).toHaveTextContent('- **Added:** none.');
+
+    fireEvent.change(within(section).getByLabelText('Release summary start'), { target: { value: '1' } });
+    expect(within(section).getByRole('alert')).toHaveTextContent('Pick two different snapshots.');
+    expect(within(section).queryByRole('button', { name: 'Copy the release summary as Markdown' })).not.toBeInTheDocument();
+
+    fireEvent.change(within(section).getByLabelText('Release summary start'), { target: { value: '2' } });
+    expect(within(section).getByRole('alert')).toHaveTextContent('The start is newer than the end. Pick an older start.');
+  });
+
+  it('copies the text shown, or offers it to copy by hand', async () => {
+    writeText.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new DOMException('denied', 'NotAllowedError'));
+    fetchHistory.mockResolvedValue(threeReleases());
+    render(<App />);
+
+    const section = await screen.findByRole('region', { name: 'Release summary' });
+    const shown = within(section).getByLabelText('Release summary text').textContent;
+    fireEvent.click(within(section).getByRole('button', { name: 'Copy the release summary as Markdown' }));
+    expect(await within(section).findByRole('status')).toHaveTextContent('Copied as Markdown.');
+    expect(writeText).toHaveBeenCalledWith(shown);
+
+    fireEvent.click(within(section).getByRole('button', { name: 'Copy the release summary as Markdown' }));
+    await waitFor(() => expect(within(section).getByRole('status')).toHaveTextContent('The clipboard is blocked here.'));
+    expect((within(section).getByRole('textbox', { name: 'Markdown text to copy' }) as HTMLTextAreaElement).value).toBe(shown);
+  });
+
+  it('is not shown for a single snapshot', async () => {
+    fetchHistory.mockResolvedValue({ snapshots: [snapshot('aaa1111', [fn('mint', 1000)])] });
+    render(<App />);
+
+    await screen.findByRole('region', { name: 'Functions' });
+    expect(screen.queryByRole('region', { name: 'Release summary' })).not.toBeInTheDocument();
   });
 });

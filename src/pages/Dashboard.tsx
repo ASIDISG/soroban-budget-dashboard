@@ -17,6 +17,7 @@ import TelemetryGuide from '../components/TelemetryGuide';
 import TrendAlerts from '../components/TrendAlerts';
 import TopMovers from '../components/TopMovers';
 import FunctionChanges from '../components/FunctionChanges';
+import ReleaseSummary from '../components/ReleaseSummary';
 import SingleSnapshotGuide from '../components/SingleSnapshotGuide';
 import { capRuleApplies, findTrends } from '../trends';
 import { clearRecentSources, forgetRecentSource, loadRecentSources, rememberRecentSource } from '../recentSources';
@@ -159,6 +160,8 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
       <TopMovers snapshots={snapshots} onSelect={onSelect} />
 
       <FunctionChanges snapshots={snapshots} onSelect={onSelect} />
+
+      {snapshots.length > 1 && <ReleaseSummary snapshots={snapshots} sourceKey={sourceKey} />}
 
       {/* Charts Section */}
       <div className="glass-panel overflow-hidden">
