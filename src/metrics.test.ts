@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Snapshot, SnapshotFunction } from './api';
-import { compareFunctionNames, comparisonRows, functionHistory, functionKey, functionSummaries, groupFunctionSummaries, hasCpuRegression, METRIC_KEYS, metricValue, OTHER_KEY, STACK_NAMED, stackedSeries, toChartPoints, toRelativePoints } from './metrics';
+import { compareFunctionNames, comparisonRows, functionChanges, functionHistory, functionKey, functionSummaries, groupFunctionSummaries, hasCpuRegression, METRIC_KEYS, metricValue, OTHER_KEY, STACK_NAMED, stackedSeries, toChartPoints, topMovers, toRelativePoints } from './metrics';
 import type { ChartPoint, FunctionRow, MetricKey } from './metrics';
 
 function fn(name: string, overrides: Partial<SnapshotFunction> = {}): SnapshotFunction {
@@ -189,6 +189,92 @@ describe('functionSummaries', () => {
   it('shows the repeated row when the name was never measured alone', () => {
     const [summary] = functionSummaries([snapshotAt('aaaaaaa111', [fn('mint'), fn('mint', { cpu_instructions: 900 })])]);
     expect(summary.latest).toMatchObject({ commit: 'aaaaaaa', present: false, repeated: true });
+  });
+});
+
+describe('topMovers', () => {
+  it('ranks rises and falls for the chosen metric and period, and counts excluded functions', () => {
+    const snapshots: Snapshot[] = [
+      snapshotAt('1111111', [
+        fn('mint', { cpu_instructions: 100, read_bytes: 10 }),
+        fn('burn', { cpu_instructions: 500, read_bytes: 50 }),
+        fn('gone', { cpu_instructions: 300 }),
+      ]),
+      snapshotAt('2222222', [
+        fn('mint', { cpu_instructions: 120, read_bytes: 30 }),
+        fn('burn', { cpu_instructions: 450, read_bytes: 40 }),
+        fn('added', { cpu_instructions: 900 }),
+      ]),
+      snapshotAt('3333333', [
+        fn('mint', { cpu_instructions: 200, read_bytes: 25 }),
+        fn('burn', { cpu_instructions: 400, read_bytes: 45 }),
+        fn('added', { cpu_instructions: 900 }),
+      ]),
+    ];
+
+    const lastCpu = topMovers(snapshots, 'cpu_instructions', 'last');
+    expect(lastCpu.rises).toEqual([{ name: 'mint', before: 120, after: 200, delta: 80, pctChange: (80 / 120) * 100 }]);
+    expect(lastCpu.falls).toEqual([{ name: 'burn', before: 450, after: 400, delta: -50, pctChange: (-50 / 450) * 100 }]);
+    // 'added' had delta 0 (not in rises/falls), 'gone' is missing from latest so excluded
+    expect(lastCpu.excludedCount).toBe(1);
+
+    const allBytes = topMovers(snapshots, 'read_bytes', 'all');
+    expect(allBytes.rises).toEqual([{ name: 'mint', before: 10, after: 25, delta: 15, pctChange: 150 }]);
+    expect(allBytes.falls).toEqual([{ name: 'burn', before: 50, after: 45, delta: -5, pctChange: -10 }]);
+    expect(allBytes.excludedCount).toBe(1);
+  });
+
+  it('respects the last10 window', () => {
+    const snapshots: Snapshot[] = [];
+    for (let i = 0; i < 12; i++) {
+      snapshots.push(snapshotAt(`c${i.toString().padStart(6, '0')}`, [fn('mint', { cpu_instructions: 100 + i * 10 })]));
+    }
+    const res = topMovers(snapshots, 'cpu_instructions', 'last10');
+    // last 10 snapshots are indices 2..11 (120 -> 210)
+    expect(res.rises[0]).toMatchObject({ name: 'mint', before: 120, after: 210, delta: 90, pctChange: 75 });
+  });
+
+  it('excludes functions with no earlier value and handles zero baseline', () => {
+    const snapshots: Snapshot[] = [
+      snapshotAt('1111111', [fn('zero_base', { cpu_instructions: 0 })]),
+      snapshotAt('2222222', [fn('zero_base', { cpu_instructions: 50 }), fn('brand_new', { cpu_instructions: 200 })]),
+    ];
+    const res = topMovers(snapshots, 'cpu_instructions', 'last');
+    expect(res.rises).toEqual([{ name: 'zero_base', before: 0, after: 50, delta: 50, pctChange: null }]);
+    expect(res.excludedCount).toBe(1);
+  });
+});
+
+describe('functionChanges', () => {
+  it('ignores functions in the first snapshot and omits commits with no changes', () => {
+    const snapshots: Snapshot[] = [
+      snapshotAt('1111111', [fn('mint'), fn('transfer')]),
+      snapshotAt('2222222', [fn('mint'), fn('transfer')]),
+    ];
+    expect(functionChanges(snapshots)).toEqual([]);
+    expect(functionChanges([snapshots[0]])).toEqual([]);
+  });
+
+  it('reports a function that left and came back twice', () => {
+    const snapshots: Snapshot[] = [
+      snapshotAt('1111111', [fn('mint'), fn('transfer')]),
+      snapshotAt('2222222', [fn('mint')]),
+      snapshotAt('3333333', [fn('mint'), fn('transfer')]),
+    ];
+    const events = functionChanges(snapshots);
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({ commit: '2222222', added: [], removed: ['transfer'], renames: [] });
+    expect(events[1]).toMatchObject({ commit: '3333333', added: ['transfer'], removed: [], renames: [] });
+  });
+
+  it('suggests a possible rename when one removed and one added function share fixture_id', () => {
+    const snapshots: Snapshot[] = [
+      snapshotAt('1111111', [fn('old_mint', { fixture_id: 'fix_1' }), fn('keep', { fixture_id: 'fix_k' })]),
+      snapshotAt('2222222', [fn('new_mint', { fixture_id: 'fix_1' }), fn('keep', { fixture_id: 'fix_k' })]),
+    ];
+    const events = functionChanges(snapshots);
+    expect(events).toHaveLength(1);
+    expect(events[0].renames).toEqual([{ from: 'old_mint', to: 'new_mint', fixtureId: 'fix_1' }]);
   });
 });
 

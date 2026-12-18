@@ -15,6 +15,8 @@ import { EmptyScreen, ErrorScreen, LoadingScreen, RateLimitedScreen } from '../c
 import StatusCards from '../components/StatusCards';
 import TelemetryGuide from '../components/TelemetryGuide';
 import TrendAlerts from '../components/TrendAlerts';
+import TopMovers from '../components/TopMovers';
+import FunctionChanges from '../components/FunctionChanges';
 import SingleSnapshotGuide from '../components/SingleSnapshotGuide';
 import { capRuleApplies, findTrends } from '../trends';
 import { clearRecentSources, forgetRecentSource, loadRecentSources, rememberRecentSource } from '../recentSources';
@@ -153,6 +155,10 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
       />
 
       <TrendAlerts trends={trends} capRuleApplies={capRuleUsable} snapshotCount={snapshots.length} onSelect={onSelect} />
+
+      <TopMovers snapshots={snapshots} onSelect={onSelect} />
+
+      <FunctionChanges snapshots={snapshots} onSelect={onSelect} />
 
       {/* Charts Section */}
       <div className="glass-panel overflow-hidden">

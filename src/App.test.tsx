@@ -428,7 +428,7 @@ describe('Dashboard App UI Component', () => {
       fireEvent.change(picker, { target: { value: name } });
       fireEvent.keyDown(picker, { key: 'Enter' });
     };
-    const chartTitles = () => screen.getAllByRole('region').map(r => r.getAttribute('aria-label')).filter(n => !/^(History of|History range|Functions|Trend alerts)/.test(n ?? ''));
+    const chartTitles = () => screen.getAllByRole('region').map(r => r.getAttribute('aria-label')).filter(n => !/^(History of|History range|Functions|Function changes|Top movers|Trend alerts)/.test(n ?? ''));
 
     it('draws one chart per metric with the selected functions, and a history table for each', async () => {
       fetchHistory.mockResolvedValue(history);
@@ -608,7 +608,8 @@ describe('Dashboard App UI Component', () => {
       fetchHistory.mockResolvedValue(history);
       render(<App />);
 
-      fireEvent.click(await screen.findByRole('button', { name: 'Show history of old' }));
+      const table = await screen.findByRole('region', { name: 'Functions' });
+      fireEvent.click(within(table).getByRole('button', { name: 'Show history of old' }));
 
       const detail = screen.getByRole('region', { name: 'History of old' });
       const rows = within(detail).getAllByRole('row').slice(1);
@@ -921,6 +922,50 @@ describe('Dashboard App UI Component', () => {
       expect(screen.getByText('The by-function view shows absolute values only.')).toBeInTheDocument();
       // The range still applies to the stacked charts.
       expect(screen.getByRole('status', { name: 'Visible range' })).toHaveTextContent('Showing 2 of 4 snapshots, bbbbbbb to ccccccc.');
+    });
+
+    it('shows top movers with absolute and relative change and opens history on click', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: [
+          snapshot('aaaaaaa', [fn('mint', 100), fn('burn', 200)]),
+          snapshot('bbbbbbb', [fn('mint', 150), fn('burn', 150), fn('new_fn', 300)]),
+        ],
+      });
+      render(<App />);
+
+      const movers = await screen.findByRole('region', { name: 'Top movers' });
+      expect(within(movers).getByText('+50')).toBeInTheDocument();
+      expect(within(movers).getByText('(+50%)')).toBeInTheDocument();
+      expect(within(movers).getByText('-50')).toBeInTheDocument();
+      expect(within(movers).getByText('(-25%)')).toBeInTheDocument();
+      expect(within(movers).getByText(/1 function without a comparable earlier value excluded/i)).toBeInTheDocument();
+
+      fireEvent.click(within(movers).getByRole('button', { name: 'Show history of mint' }));
+      expect(screen.getByRole('region', { name: 'History of mint' })).toBeInTheDocument();
+    });
+
+    it('shows added/removed functions, possible renames, and explains an empty list', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: [
+          snapshot('aaaaaaa', [{ ...fn('old_fn', 100), fixture_id: 'shared_fix' }]),
+          snapshot('bbbbbbb', [{ ...fn('new_fn', 100), fixture_id: 'shared_fix' }]),
+        ],
+      });
+      render(<App />);
+
+      const changes = await screen.findByRole('region', { name: 'Function changes' });
+      expect(within(changes).getByText('Commit bbbbbbb')).toBeInTheDocument();
+      expect(within(changes).getByText('new_fn')).toBeInTheDocument();
+      expect(within(changes).getByText('old_fn')).toBeInTheDocument();
+      expect(within(changes).getByText(/Possible rename: old_fn → new_fn \(fixture shared_fix\)/)).toBeInTheDocument();
+    });
+
+    it('explains when no functions were added or removed', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+
+      const changes = await screen.findByRole('region', { name: 'Function changes' });
+      expect(within(changes).getByText('No functions were added or removed across the recorded commits.')).toBeInTheDocument();
     });
   });
 });
