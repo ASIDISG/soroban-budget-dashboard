@@ -6,6 +6,15 @@ export const METRIC_KEYS: MetricKey[] = ['cpu_instructions', 'read_bytes', 'writ
 
 export type ChartPoint = { commit: string } & Record<MetricKey, number | null>;
 
+// Sensible ordering for case-sensitive function names: alphabetical and numeric-aware
+// (fn2 before fn10), ignoring case first and using the exact spelling to break ties,
+// so names that differ only by case stay distinct and in a stable order.
+export function compareFunctionNames(a: string, b: string): number {
+  const folded = a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+  if (folded !== 0) return folded;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function valueOf(fn: SnapshotFunction, key: MetricKey): number | null {
   const value = fn[key];
   return typeof value === 'number' ? value : null;
@@ -306,6 +315,70 @@ export function functionChanges(snapshots: Snapshot[]): FunctionChangeEvent[] {
   }
 
   return events;
+}
+
+// Separators a project may use between a contract name and a function name. A snapshot
+// has no contract field, so grouping by the text before the first separator is only an
+// inference from the name and must stay a display choice.
+export type FunctionGroupSeparator = '_' | '.' | '/' | '::';
+
+export interface LargestFunctionChange {
+  functionName: string;
+  metric: MetricKey;
+  changePct: number;
+}
+
+export interface FunctionGroup {
+  name: string;
+  summaries: FunctionSummary[];
+  // The largest known percentage change in the group, by absolute value; null when no
+  // function in the group has a known change. Unknown changes never count as 0.
+  largestChange: LargestFunctionChange | null;
+}
+
+export interface GroupedFunctionSummaries {
+  groups: FunctionGroup[];
+  ungrouped: FunctionSummary[];
+}
+
+export function groupFunctionSummaries(
+  summaries: FunctionSummary[],
+  separator: FunctionGroupSeparator,
+): GroupedFunctionSummaries {
+  const byGroup = new Map<string, FunctionSummary[]>();
+  const ungrouped: FunctionSummary[] = [];
+
+  for (const summary of summaries) {
+    const index = summary.name.indexOf(separator);
+    if (index <= 0 || index + separator.length >= summary.name.length) {
+      ungrouped.push(summary);
+      continue;
+    }
+    const groupName = summary.name.slice(0, index);
+    const group = byGroup.get(groupName);
+    if (group) group.push(summary);
+    else byGroup.set(groupName, [summary]);
+  }
+
+  const byFunctionName = (a: FunctionSummary, b: FunctionSummary) => compareFunctionNames(a.name, b.name);
+  const groups = [...byGroup.entries()]
+    .sort(([a], [b]) => compareFunctionNames(a, b))
+    .map(([name, groupSummaries]) => {
+      const sorted = [...groupSummaries].sort(byFunctionName);
+      let largestChange: LargestFunctionChange | null = null;
+      for (const summary of sorted) {
+        for (const metric of METRIC_KEYS) {
+          const changePct = summary.latest.changePct[metric];
+          if (changePct === null) continue;
+          if (!largestChange || Math.abs(changePct) > Math.abs(largestChange.changePct)) {
+            largestChange = { functionName: summary.name, metric, changePct };
+          }
+        }
+      }
+      return { name, summaries: sorted, largestChange };
+    });
+
+  return { groups, ungrouped: [...ungrouped].sort(byFunctionName) };
 }
 
 // Chart rows keyed by series: `commit` is the x-axis label, every other key one series.
