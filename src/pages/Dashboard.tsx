@@ -4,6 +4,7 @@ import type { SnapshotHistory } from '../api';
 import { comparisonRows, functionHistory, functionKey, functionSummaries, hasCpuRegression, MAX_COMPARED, METRIC_KEYS, toChartPoints, toRelativePoints } from '../metrics';
 import type { MetricKey } from '../metrics';
 import Header from '../components/Header';
+import ErrorBoundary from '../components/ErrorBoundary';
 import HistoryRange from '../components/HistoryRange';
 import type { IndexRange } from '../components/HistoryRange';
 import MetricChart from '../components/MetricChart';
@@ -116,6 +117,7 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
   const showAllFunctions = useCallback(() => onSelectionChange([]), [onSelectionChange]);
   const toggleCompared = (name: string) =>
     onSelectionChange(selection.includes(name) ? selection.filter(n => n !== name) : [...selection, name].slice(0, MAX_COMPARED));
+  const tableResetKey = useMemo(() => ({ history, selection }), [history, selection]);
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-4 duration-700 ease-out fill-mode-both">
@@ -239,11 +241,20 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
         {snapshots.length > 1 && <HistoryRange data={panorama} range={visibleRange} onChange={onRangeChange} />}
 
         {selectedFunction === null ? (
-          comparison.map(c => <MetricChart key={c.key} title={c.title} unit={c.unit} data={c.data} series={c.series} bases={c.bases} fitAxis={zoomed} />)
+          comparison.map(c => (
+            <ErrorBoundary key={c.key} level="section" sectionName={`${c.title} chart`} resetKey={history}>
+              <MetricChart title={c.title} unit={c.unit} data={c.data} series={c.series} bases={c.bases} fitAxis={zoomed} />
+            </ErrorBoundary>
+          ))
         ) : stacked ? (
-          COMPARE_METRICS.map(m => <StackedChart key={m.key} title={m.title} unit={m.unit} metric={m.key} snapshots={visibleSnapshots} />)
+          COMPARE_METRICS.map(m => (
+            <ErrorBoundary key={m.key} level="section" sectionName={`${m.title} chart`} resetKey={history}>
+              <StackedChart title={m.title} unit={m.unit} metric={m.key} snapshots={visibleSnapshots} />
+            </ErrorBoundary>
+          ))
         ) : (
           <>
+            <ErrorBoundary level="section" sectionName="CPU instructions chart" resetKey={history}>
             <MetricChart
               title="CPU instructions"
               unit="instructions"
@@ -252,6 +263,8 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
               bases={bases}
               fitAxis={zoomed}
             />
+            </ErrorBoundary>
+            <ErrorBoundary level="section" sectionName="Ledger bytes chart" resetKey={history}>
             <MetricChart
               title="Ledger bytes"
               unit="bytes"
@@ -260,6 +273,8 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
               bases={bases}
               fitAxis={zoomed}
             />
+            </ErrorBoundary>
+            <ErrorBoundary level="section" sectionName="Footprint entries chart" resetKey={history}>
             <MetricChart
               title="Footprint entries"
               unit="entries"
@@ -268,15 +283,22 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
               bases={bases}
               fitAxis={zoomed}
             />
+            </ErrorBoundary>
           </>
         )}
-        {selectedFunction === 'all' ? (
-          <FunctionsTable summaries={summaries} onSelect={onSelect} sourceKey={sourceKey} />
-        ) : (
-          selectedHistories.map(h => (
-            <FunctionHistoryTable key={h.name} name={h.name} rows={h.rows} onBack={showAllFunctions} />
-          ))
-        )}
+        <ErrorBoundary
+          level="section"
+          sectionName={selectedFunction === 'all' ? 'Functions table' : 'Function history tables'}
+          resetKey={tableResetKey}
+        >
+          {selectedFunction === 'all' ? (
+            <FunctionsTable summaries={summaries} onSelect={onSelect} sourceKey={sourceKey} />
+          ) : (
+            selectedHistories.map(h => (
+              <FunctionHistoryTable key={h.name} name={h.name} rows={h.rows} onBack={showAllFunctions} />
+            ))
+          )}
+        </ErrorBoundary>
       </div>
     </div>
   );
