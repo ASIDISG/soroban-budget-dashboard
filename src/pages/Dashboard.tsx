@@ -154,7 +154,7 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
         functionCount={allFunctions.length}
       />
 
-      <TrendAlerts trends={trends} capRuleApplies={capRuleUsable} snapshotCount={snapshots.length} onSelect={onSelect} />
+      <TrendAlerts key={sourceKey} trends={trends} capRuleApplies={capRuleUsable} snapshotCount={snapshots.length} onSelect={onSelect} sourceKey={sourceKey} />
 
       <TopMovers snapshots={snapshots} onSelect={onSelect} />
 

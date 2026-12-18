@@ -7,6 +7,7 @@ import App from './App';
 import * as api from './api';
 import type { Snapshot, SnapshotFunction, SnapshotHistory } from './api';
 import { RECENT_SOURCES_KEY } from './recentSources';
+import { MUTED_ALERTS_KEY } from './mutedAlerts';
 
 // Mock the API fetch module
 vi.mock('./api', async () => {
@@ -303,6 +304,90 @@ describe('Dashboard App UI Component', () => {
       expect(alerts).toHaveTextContent('Share of network cap 41%: projected to reach 80% in about 9 commits (+4.7 points per commit)');
       expect(alerts).toHaveTextContent('Last 5: 22%, 27%, 31%, 36%, 41%');
       expect(alerts).not.toHaveTextContent('The cap rule needs');
+    });
+
+    describe('muting', () => {
+      const crept = () => ({
+        snapshots: [
+          snapshot('c000001', [fn('mint', 1000), fn('burn', 500)]),
+          snapshot('c000002', [fn('mint', 1040), fn('burn', 550)]),
+          snapshot('c000003', [fn('mint', 1080), fn('burn', 600)]),
+          snapshot('c000004', [fn('mint', 1142), fn('burn', 660)]),
+        ],
+      });
+      const stored = () => JSON.parse(window.localStorage.getItem(MUTED_ALERTS_KEY) ?? 'null');
+
+      it('mutes an alert until it changes, counts it, and restores it', async () => {
+        fetchHistory.mockResolvedValue(crept());
+        render(<App />);
+
+        const alerts = await screen.findByRole('region', { name: 'Trend alerts' });
+        expect(alerts).toHaveTextContent('Muted alerts are kept only in this browser, for this data source.');
+        fireEvent.click(within(alerts).getByRole('button', { name: 'Mute the alert on CPU instructions of mint until its value changes' }));
+
+        expect(within(alerts).queryByRole('button', { name: 'Show history of mint' })).not.toBeInTheDocument();
+        expect(within(alerts).getByRole('button', { name: 'Show history of burn' })).toBeInTheDocument();
+        expect(alerts).toHaveTextContent('1 muted alert.');
+        expect(stored()).toEqual({ 'sample-data': { 'creep:cpu_instructions:mint': { mode: 'until-change', value: 1142 } } });
+
+        const show = within(alerts).getByRole('button', { name: 'Show muted' });
+        expect(show).toHaveAttribute('aria-expanded', 'false');
+        fireEvent.click(show);
+        const list = within(alerts).getByRole('list', { name: 'Muted alerts' });
+        expect(list).toHaveTextContent('mint: CPU instructions at 1,142, muted until it changes.');
+
+        fireEvent.click(within(list).getByRole('button', { name: 'Restore the alert on CPU instructions of mint' }));
+        expect(within(alerts).getByRole('button', { name: 'Show history of mint' })).toBeInTheDocument();
+        expect(alerts).not.toHaveTextContent('1 muted alert.');
+        expect(within(alerts).queryByRole('button', { name: 'Show muted' })).not.toBeInTheDocument();
+        expect(window.localStorage.getItem(MUTED_ALERTS_KEY)).toBeNull();
+      });
+
+      it('says when every alert is muted', async () => {
+        fetchHistory.mockResolvedValue(crept());
+        render(<App />);
+
+        const alerts = await screen.findByRole('region', { name: 'Trend alerts' });
+        fireEvent.click(within(alerts).getByRole('button', { name: 'Mute the alert on CPU instructions of mint for good, unless it gets worse' }));
+        fireEvent.click(within(alerts).getByRole('button', { name: 'Mute the alert on CPU instructions of burn until its value changes' }));
+
+        expect(alerts).toHaveTextContent('Every alert here is muted.');
+        expect(alerts).toHaveTextContent('2 muted alerts.');
+        expect(alerts).not.toHaveTextContent('No function is trending');
+        fireEvent.click(within(alerts).getByRole('button', { name: 'Show muted' }));
+        expect(within(alerts).getByRole('list', { name: 'Muted alerts' })).toHaveTextContent('mint: CPU instructions at 1,142, muted for good, back if it gets worse.');
+      });
+
+      it('keeps a mute across visits and leaves other data sources alone', async () => {
+        window.localStorage.setItem(MUTED_ALERTS_KEY, JSON.stringify({
+          'sample-data': { 'creep:cpu_instructions:mint': { mode: 'always', value: 1142 } },
+          'https://example.test/other.json': { 'creep:cpu_instructions:burn': { mode: 'always', value: 660 } },
+        }));
+        fetchHistory.mockResolvedValue(crept());
+        render(<App />);
+
+        const alerts = await screen.findByRole('region', { name: 'Trend alerts' });
+        expect(within(alerts).queryByRole('button', { name: 'Show history of mint' })).not.toBeInTheDocument();
+        expect(within(alerts).getByRole('button', { name: 'Show history of burn' })).toBeInTheDocument();
+        expect(alerts).toHaveTextContent('1 muted alert.');
+      });
+
+      it('brings an alert back when its value gets worse, and forgets that mute', async () => {
+        window.localStorage.setItem(MUTED_ALERTS_KEY, JSON.stringify({
+          'sample-data': {
+            'creep:cpu_instructions:mint': { mode: 'always', value: 1100 },
+            'creep:cpu_instructions:burn': { mode: 'always', value: 700 },
+          },
+        }));
+        fetchHistory.mockResolvedValue(crept());
+        render(<App />);
+
+        const alerts = await screen.findByRole('region', { name: 'Trend alerts' });
+        // mint is at 1,142, worse than the 1,100 it was muted at; burn is at 660, better than 700.
+        expect(within(alerts).getByRole('button', { name: 'Show history of mint' })).toBeInTheDocument();
+        expect(within(alerts).queryByRole('button', { name: 'Show history of burn' })).not.toBeInTheDocument();
+        await waitFor(() => expect(stored()).toEqual({ 'sample-data': { 'creep:cpu_instructions:burn': { mode: 'always', value: 700 } } }));
+      });
     });
 
     it('says when nothing is trending and when the cap rule has too little data', async () => {
