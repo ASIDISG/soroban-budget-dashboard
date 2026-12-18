@@ -1,10 +1,12 @@
+import { cloneElement, isValidElement } from 'react';
 import type { ComponentProps } from 'react';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import App from './App';
 import * as api from './api';
 import type { Snapshot, SnapshotFunction, SnapshotHistory } from './api';
+import { RECENT_SOURCES_KEY } from './recentSources';
 
 // Mock the API fetch module
 vi.mock('./api', async () => {
@@ -18,15 +20,26 @@ vi.mock('./api', async () => {
 
 // Counts chart renders, to check that typing in the data source box leaves the charts alone.
 // ResponsiveContainer is counted because jsdom has no layout: it measures 0x0 and never renders
-// the LineChart inside it.
+// the LineChart inside it. Tests that need a drawn chart set drawCharts.drawn, which gives
+// each chart a fixed size instead.
 const chartRender = vi.hoisted(() => vi.fn());
+const drawCharts = vi.hoisted(() => ({ drawn: false }));
 vi.mock('recharts', async () => {
   const actual = await vi.importActual<typeof import('recharts')>('recharts');
   const CountedResponsiveContainer = (props: ComponentProps<typeof actual.ResponsiveContainer>) => {
     chartRender();
+    if (drawCharts.drawn && isValidElement<{ width?: number; height?: number }>(props.children)) {
+      return cloneElement(props.children, { width: 800, height: 300 });
+    }
     return <actual.ResponsiveContainer {...props} />;
   };
-  return { ...actual, ResponsiveContainer: CountedResponsiveContainer };
+  // A stand-in for the Brush, whose dragging jsdom cannot do, so tests can pick a range.
+  const TestBrush = ({ onChange }: ComponentProps<typeof actual.Brush>) => (
+    <foreignObject>
+      <button type="button" onClick={() => onChange?.({ startIndex: 1, endIndex: 2 })}>Select snapshots 2 to 3</button>
+    </foreignObject>
+  );
+  return { ...actual, ResponsiveContainer: CountedResponsiveContainer, Brush: TestBrush };
 });
 
 // Recharts' ResponsiveContainer needs ResizeObserver, which jsdom does not provide.
@@ -63,6 +76,7 @@ function snapshot(commit: string, functions: SnapshotFunction[]): Snapshot {
 describe('Dashboard App UI Component', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
   });
 
   it('shows loading state initially', () => {
@@ -102,7 +116,7 @@ describe('Dashboard App UI Component', () => {
     expect(await screen.findByText('NO_DATA_STREAM')).toBeInTheDocument();
   });
 
-  it('renders the loaded history and its function filter', async () => {
+  it('renders a one-snapshot history as a single snapshot with its guide', async () => {
     const history: SnapshotHistory = {
       snapshots: [snapshot('abc1234', [fn('mint', 100), fn('burn', 200)])],
     };
@@ -112,7 +126,11 @@ describe('Dashboard App UI Component', () => {
 
     expect(await screen.findByText('RESOURCE_TELEMETRY')).toBeInTheDocument();
     expect(screen.getByText('SYS.REGRESSION_STATE')).toBeInTheDocument();
-    expect(screen.getByText('Clear')).toBeInTheDocument();
+    expect(screen.getByText('Not enough snapshots')).toBeInTheDocument();
+    expect(screen.queryByText('Clear')).not.toBeInTheDocument();
+    expect(screen.getByText(/Needs two snapshots to compare/)).toBeInTheDocument();
+    expect(screen.getByRole('note', { name: 'Single snapshot' })).toHaveTextContent('one measurement, not a history');
+    expect(screen.getByRole('note', { name: 'Single snapshot' })).toHaveTextContent('history-branch');
     expect(screen.getByText('SYS.LATEST_COMMIT').parentElement?.parentElement).toHaveTextContent('abc1234');
 
     const select = screen.getByLabelText(/FILTER_VECTOR/i);
@@ -122,6 +140,20 @@ describe('Dashboard App UI Component', () => {
     expect(screen.getByRole('option', { name: /burn/ })).toBeInTheDocument();
 
     expect(screen.getByText('Active')).toBeInTheDocument();
+  });
+
+  it('drops the single-snapshot guide and shows Clear once there is a history', async () => {
+    fetchHistory.mockResolvedValue({
+      snapshots: [
+        snapshot('aaaaaaa', [fn('mint', 100)]),
+        snapshot('bbbbbbb', [fn('mint', 100)]),
+      ],
+    });
+    render(<App />);
+
+    expect(await screen.findByText('Clear')).toBeInTheDocument();
+    expect(screen.queryByRole('note', { name: 'Single snapshot' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Not enough snapshots')).not.toBeInTheDocument();
   });
 
   it('labels the built-in history as sample data, with no demo button or sync badge', async () => {
@@ -273,12 +305,162 @@ describe('Dashboard App UI Component', () => {
     });
 
     it('says when nothing is trending and when the cap rule has too little data', async () => {
-      fetchHistory.mockResolvedValue({ snapshots: [snapshot('abc1234', [fn('mint', 100)])] });
+      fetchHistory.mockResolvedValue({
+        snapshots: [
+          snapshot('aaaaaaa', [fn('mint', 100)]),
+          snapshot('bbbbbbb', [fn('mint', 100)]),
+        ],
+      });
       render(<App />);
 
       const alerts = await screen.findByRole('region', { name: 'Trend alerts' });
       expect(alerts).toHaveTextContent('No function is trending toward a cap or creeping up.');
       expect(alerts).toHaveTextContent('The cap rule needs 5 measurements with a network-cap figure, which no function has here.');
+    });
+
+    it('says a single snapshot is too little to compare', async () => {
+      fetchHistory.mockResolvedValue({ snapshots: [snapshot('abc1234', [fn('mint', 100)])] });
+      render(<App />);
+
+      const alerts = await screen.findByRole('region', { name: 'Trend alerts' });
+      expect(alerts).toHaveTextContent('Trend alerts need at least two snapshots to compare. This data source has one.');
+      expect(alerts).not.toHaveTextContent('No function is trending');
+      expect(alerts).not.toHaveTextContent('The cap rule needs');
+    });
+  });
+
+  describe('comparing functions', () => {
+    const names = ['mint', 'burn', 'swap', 'deposit', 'withdraw', 'claim'];
+    const history: SnapshotHistory = {
+      snapshots: [
+        snapshot('aaaaaaa1', names.map((name, i) => fn(name, 100 * (i + 1)))),
+        snapshot('bbbbbbb2', names.filter(n => n !== 'swap').map((name, i) => fn(name, 110 * (i + 1)))),
+      ],
+    };
+    const compare = (name: string) => fireEvent.click(screen.getByRole('checkbox', { name }));
+    const chartTitles = () => screen.getAllByRole('region').map(r => r.getAttribute('aria-label')).filter(n => !/^(History of|History range|Functions|Trend alerts)/.test(n ?? ''));
+
+    it('draws one chart per metric with the selected functions, and a history table for each', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      compare('swap');
+      compare('deposit');
+      compare('mint');
+
+      expect(chartTitles()).toEqual(['CPU instructions', 'Read bytes', 'Write bytes', 'All footprint entries', 'Read-write footprint entries']);
+      expect(screen.getByText('> Comparing: swap, deposit, mint')).toBeInTheDocument();
+      expect(screen.getByLabelText(/FILTER_VECTOR/i)).toHaveValue('');
+      expect(screen.getByRole('option', { name: '3 VECTORS COMPARED' })).toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: 'Functions' })).not.toBeInTheDocument();
+      for (const name of ['swap', 'deposit', 'mint']) {
+        expect(screen.getByRole('region', { name: `History of ${name}` })).toBeInTheDocument();
+      }
+      // swap is missing from the second snapshot: a gap in its table, never a 0.
+      const swapRows = within(screen.getByRole('region', { name: 'History of swap' })).getAllByRole('row').slice(1);
+      expect(swapRows[0]).toHaveTextContent('Not in this snapshot');
+    });
+
+    it('allows at most five functions at once', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      names.slice(0, 5).forEach(compare);
+
+      expect(screen.getByRole('checkbox', { name: 'claim' })).toBeDisabled();
+      expect(screen.getByRole('checkbox', { name: 'mint' })).toBeEnabled();
+      compare('mint');
+      expect(screen.getByRole('checkbox', { name: 'claim' })).toBeEnabled();
+    });
+
+    it('goes back to one function or to all as before', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      compare('mint');
+      // One ticked function is the same view as picking it in the filter.
+      expect(screen.getByLabelText(/FILTER_VECTOR/i)).toHaveValue('mint');
+      expect(chartTitles()).toEqual(['CPU instructions', 'Ledger bytes', 'Footprint entries']);
+      compare('burn');
+      expect(chartTitles()).toHaveLength(5);
+      compare('mint');
+      expect(screen.getByLabelText(/FILTER_VECTOR/i)).toHaveValue('burn');
+      expect(screen.getByRole('region', { name: 'History of burn' })).toBeInTheDocument();
+
+      compare('mint');
+      fireEvent.change(screen.getByLabelText(/FILTER_VECTOR/i), { target: { value: 'all' } });
+      expect(chartTitles()).toEqual(['CPU instructions', 'Ledger bytes', 'Footprint entries']);
+      expect(screen.getByRole('region', { name: 'Functions' })).toBeInTheDocument();
+      expect(screen.getByRole('checkbox', { name: 'mint' })).not.toBeChecked();
+    });
+
+    it('has no compare control for a single function', async () => {
+      fetchHistory.mockResolvedValue({ snapshots: [snapshot('abc1234', [fn('mint', 100)])] });
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('stacked by function', () => {
+    const names = ['swap', 'deposit', 'withdraw', 'mint', 'burn', 'claim', 'init'];
+    const history: SnapshotHistory = {
+      snapshots: [snapshot('aaaaaaa1', names.map((name, i) => fn(name, 1000 - 100 * i)))],
+    };
+
+    it('shows a stacked chart per metric with all functions, and says what the total is', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      expect(screen.getByRole('button', { name: 'Total' })).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.queryByRole('note', { name: 'Stacked total' })).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'By function' }));
+
+      expect(screen.getByRole('button', { name: 'By function' })).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByRole('note', { name: 'Stacked total' })).toHaveTextContent('It is not the cost of one transaction.');
+      for (const title of ['CPU instructions', 'Read bytes', 'Write bytes', 'All footprint entries', 'Read-write footprint entries']) {
+        expect(screen.getByRole('region', { name: `${title} by function` })).toBeInTheDocument();
+      }
+      expect(screen.queryByRole('region', { name: 'Ledger bytes' })).not.toBeInTheDocument();
+      expect(screen.getByRole('region', { name: 'Functions' })).toBeInTheDocument();
+      // fn() builds schema 1.0 functions, which have no entry counts.
+      expect(screen.getByRole('region', { name: 'All footprint entries by function' })).toHaveTextContent('Not reported in these snapshots.');
+    });
+
+    it('lists the functions grouped as other and opens the group', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      fireEvent.click(screen.getByRole('button', { name: 'By function' }));
+
+      const cpu = screen.getByRole('region', { name: 'CPU instructions by function' });
+      expect(cpu).toHaveTextContent('Other: claim, init.');
+      const toggle = within(cpu).getByRole('button', { name: 'Show each one' });
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+      fireEvent.click(toggle);
+      expect(cpu).toHaveTextContent('Shown one by one: claim, init.');
+      expect(within(cpu).getByRole('button', { name: 'Group as other' })).toHaveAttribute('aria-expanded', 'true');
+    });
+
+    it('is only offered with all functions selected, and Total goes back to the sum', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      fireEvent.click(screen.getByRole('button', { name: 'By function' }));
+
+      fireEvent.change(screen.getByLabelText(/FILTER_VECTOR/i), { target: { value: 'mint' } });
+      expect(screen.queryByRole('button', { name: 'By function' })).not.toBeInTheDocument();
+      expect(screen.getByRole('region', { name: 'Ledger bytes' })).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText(/FILTER_VECTOR/i), { target: { value: 'all' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Total' }));
+      expect(screen.getByRole('region', { name: 'Ledger bytes' })).toBeInTheDocument();
+      expect(screen.queryByRole('region', { name: 'CPU instructions by function' })).not.toBeInTheDocument();
     });
   });
 
@@ -342,6 +524,280 @@ describe('Dashboard App UI Component', () => {
 
       const row = within(await screen.findByRole('region', { name: 'Functions' })).getAllByRole('row')[1];
       expect(row).toHaveTextContent('mintnot recorded');
+      expect(screen.getByText('SYS.LATEST_COMMIT').parentElement?.parentElement).toHaveTextContent('not recorded');
+    });
+  });
+
+  describe('recent data sources', () => {
+    function applyUrl(url: string) {
+      fireEvent.change(screen.getByPlaceholderText('DATASOURCE_URL'), { target: { value: url } });
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh Data' }));
+    }
+
+    it('remembers a source that loaded and offers it when the field has focus', async () => {
+      const url = 'https://example.test/history.json';
+      fetchHistory.mockResolvedValue({ snapshots: [snapshot('abc1234', [fn('mint', 100)])] });
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      const input = screen.getByPlaceholderText('DATASOURCE_URL');
+      fireEvent.focus(input);
+      expect(screen.queryByRole('listbox', { name: 'Recent data sources' })).not.toBeInTheDocument();
+
+      applyUrl(url);
+      await waitFor(() => expect(window.localStorage.getItem(RECENT_SOURCES_KEY)).toContain(url));
+
+      fireEvent.focus(input);
+      const listbox = screen.getByRole('listbox', { name: 'Recent data sources' });
+      expect(within(listbox).getByRole('option', { name: url })).toBeInTheDocument();
+      expect(input).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByText(/Stored only in this browser/)).toBeInTheDocument();
+
+      fireEvent.click(within(listbox).getByRole('option', { name: url }));
+      expect(input).toHaveValue(url);
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    });
+
+    it('does not remember a source that failed to load', async () => {
+      fetchHistory.mockResolvedValueOnce({ snapshots: [snapshot('abc1234', [fn('mint', 100)])] });
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      fetchHistory.mockRejectedValueOnce(new Error('Failed to fetch history: HTTP 404'));
+      applyUrl('https://example.test/missing.json');
+      await screen.findByText('CRITICAL SYSTEM ERROR');
+
+      fireEvent.focus(screen.getByPlaceholderText('DATASOURCE_URL'));
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+      expect(window.localStorage.getItem(RECENT_SOURCES_KEY)).toBeNull();
+    });
+
+    it('navigates the list with the keyboard and closes it with Escape', async () => {
+      const first = 'https://example.test/a.json';
+      const second = 'https://example.test/b.json';
+      window.localStorage.setItem(RECENT_SOURCES_KEY, JSON.stringify([first, second]));
+      fetchHistory.mockResolvedValue({ snapshots: [snapshot('abc1234', [fn('mint', 100)])] });
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      const input = screen.getByPlaceholderText('DATASOURCE_URL');
+      fireEvent.focus(input);
+      expect(input).toHaveAttribute('aria-expanded', 'true');
+      expect(input).toHaveAttribute('aria-autocomplete', 'list');
+
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      expect(input).toHaveAttribute('aria-activedescendant', 'recent-source-0');
+      expect(screen.getByRole('option', { name: first })).toHaveAttribute('aria-selected', 'true');
+
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      expect(input).toHaveAttribute('aria-activedescendant', 'recent-source-1');
+      expect(screen.getByRole('option', { name: second })).toHaveAttribute('aria-selected', 'true');
+
+      fireEvent.keyDown(input, { key: 'ArrowUp' });
+      expect(input).toHaveAttribute('aria-activedescendant', 'recent-source-0');
+
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(input).toHaveValue(first);
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+      expect(input).toHaveAttribute('aria-expanded', 'false');
+
+      fireEvent.focus(input);
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      expect(screen.getByRole('listbox')).toBeInTheDocument();
+      fireEvent.keyDown(input, { key: 'Escape' });
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    });
+
+    it('removes one source and clears all', async () => {
+      const first = 'https://example.test/a.json';
+      const second = 'https://example.test/b.json';
+      window.localStorage.setItem(RECENT_SOURCES_KEY, JSON.stringify([first, second]));
+      fetchHistory.mockResolvedValue({ snapshots: [snapshot('abc1234', [fn('mint', 100)])] });
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      fireEvent.focus(screen.getByPlaceholderText('DATASOURCE_URL'));
+      fireEvent.click(screen.getByRole('button', { name: `Remove ${first}` }));
+
+      expect(screen.queryByRole('option', { name: first })).not.toBeInTheDocument();
+      expect(screen.getByRole('option', { name: second })).toBeInTheDocument();
+      expect(JSON.parse(window.localStorage.getItem(RECENT_SOURCES_KEY) ?? '[]')).toEqual([second]);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Clear all' }));
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+      expect(window.localStorage.getItem(RECENT_SOURCES_KEY)).toBeNull();
+    });
+
+    it.each([
+      { name: 'a user name and password', url: 'https://user:pass@example.test/history.json' },
+      { name: 'a token-like query', url: 'https://example.test/history.json?token=secret' },
+    ])('loads but does not store $name', async ({ url }) => {
+      fetchHistory.mockResolvedValue({ snapshots: [snapshot('abc1234', [fn('mint', 100)])] });
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      applyUrl(url);
+      await waitFor(() => expect(fetchHistory).toHaveBeenLastCalledWith(url));
+      await waitFor(() => expect(screen.queryByText(/Establishing connection/)).not.toBeInTheDocument());
+
+      fireEvent.focus(screen.getByPlaceholderText('DATASOURCE_URL'));
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+      expect(window.localStorage.getItem(RECENT_SOURCES_KEY)).toBeNull();
+    });
+
+    it('still works when browser storage is blocked', async () => {
+      const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new DOMException('blocked', 'SecurityError'); });
+      const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('blocked', 'SecurityError'); });
+      const removeItem = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new DOMException('blocked', 'SecurityError'); });
+      try {
+        const url = 'https://example.test/history.json';
+        fetchHistory.mockResolvedValue({ snapshots: [snapshot('abc1234', [fn('mint', 100)])] });
+        render(<App />);
+        await screen.findByText('RESOURCE_TELEMETRY');
+
+        applyUrl(url);
+        await waitFor(() => expect(fetchHistory).toHaveBeenLastCalledWith(url));
+        expect(screen.getByText('RESOURCE_TELEMETRY')).toBeInTheDocument();
+
+        const input = screen.getByPlaceholderText('DATASOURCE_URL');
+        await waitFor(() => {
+          fireEvent.focus(input);
+          expect(screen.getByRole('option', { name: url })).toBeInTheDocument();
+        });
+        fireEvent.click(screen.getByRole('button', { name: `Remove ${url}` }));
+        expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+        expect(screen.getByText('RESOURCE_TELEMETRY')).toBeInTheDocument();
+      } finally {
+        getItem.mockRestore();
+        setItem.mockRestore();
+        removeItem.mockRestore();
+      }
+    });
+  });
+
+  describe('history range and relative view', () => {
+    beforeEach(() => { drawCharts.drawn = true; });
+    afterEach(() => { drawCharts.drawn = false; });
+
+    const history: SnapshotHistory = {
+      snapshots: [
+        snapshot('aaaaaaa', [fn('mint', 0)]),
+        snapshot('bbbbbbb', [fn('mint', 200)]),
+        snapshot('ccccccc', [fn('mint', 250)]),
+        snapshot('ddddddd', [fn('mint', 100)]),
+      ],
+    };
+
+    function cpuSummary() {
+      return within(screen.getByRole('list', { name: 'CPU instructions summary' })).getByRole('listitem');
+    }
+
+    it('shows the whole history until a section is chosen, and says alerts use the whole history', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+
+      expect(await screen.findByRole('status', { name: 'Visible range' })).toHaveTextContent('Showing all 4 snapshots.');
+      expect(screen.getByRole('button', { name: 'Show whole history' })).toBeDisabled();
+      expect(screen.getByRole('region', { name: 'History range' })).toHaveTextContent('Trend alerts, status cards and tables always use the whole history.');
+      expect(cpuSummary()).toHaveTextContent('CPU_INSTRUCTIONS: 0 instructions at aaaaaaa, 100 instructions at ddddddd.');
+    });
+
+    it('zooms every chart into the chosen section and resets it', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Select snapshots 2 to 3' }));
+
+      expect(screen.getByRole('status', { name: 'Visible range' })).toHaveTextContent('Showing 2 of 4 snapshots, bbbbbbb to ccccccc.');
+      expect(cpuSummary()).toHaveTextContent('CPU_INSTRUCTIONS: 200 instructions at bbbbbbb, 250 instructions at ccccccc.');
+      expect(within(screen.getByRole('list', { name: 'Ledger bytes summary' })).getAllByRole('listitem')[0]).toHaveTextContent('at bbbbbbb');
+      // The status card still reads the whole history.
+      expect(screen.getByText('SYS.LATEST_COMMIT').closest('.glass-panel')).toHaveTextContent('ddddddd');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Show whole history' }));
+      expect(screen.getByRole('status', { name: 'Visible range' })).toHaveTextContent('Showing all 4 snapshots.');
+    });
+
+    it('resets the section when another source is loaded', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      fireEvent.click(screen.getByRole('button', { name: 'Select snapshots 2 to 3' }));
+
+      fireEvent.change(screen.getByPlaceholderText('DATASOURCE_URL'), { target: { value: 'https://example.test/history.json' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh Data' }));
+
+      expect(await screen.findByRole('status', { name: 'Visible range' })).toHaveTextContent('Showing all 4 snapshots.');
+    });
+
+    it('shows percent change from the first usable value, says so, and keeps the choice across functions', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: [
+          snapshot('aaaaaaa', [fn('mint', 0), fn('burn', 400)]),
+          snapshot('bbbbbbb', [fn('mint', 200), fn('burn', 400)]),
+          snapshot('ccccccc', [fn('mint', 250), fn('burn', 500)]),
+        ],
+      });
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      fireEvent.click(screen.getByRole('button', { name: '% change' }));
+      expect(screen.getByRole('button', { name: '% change' })).toHaveAttribute('aria-pressed', 'true');
+      // All functions: 400, 600, 750.
+      expect(cpuSummary()).toHaveTextContent('CPU_INSTRUCTIONS: +87.5% at ccccccc since aaaaaaa.');
+
+      fireEvent.change(screen.getByLabelText('FILTER_VECTOR:'), { target: { value: 'mint' } });
+      expect(screen.getByRole('button', { name: '% change' })).toHaveAttribute('aria-pressed', 'true');
+      expect(cpuSummary()).toHaveTextContent('CPU_INSTRUCTIONS: +25% at ccccccc since bbbbbbb.');
+      expect(screen.getByRole('region', { name: 'CPU instructions' })).toHaveTextContent('CPU_INSTRUCTIONS is measured from bbbbbbb, its first known non-zero value in this range.');
+      // Read and write bytes are 0 throughout in these snapshots.
+      expect(screen.getByRole('region', { name: 'Ledger bytes' })).toHaveTextContent('READ_BYTES is 0 at every known point, so it has no percent change.');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Absolute' }));
+      expect(cpuSummary()).toHaveTextContent('CPU_INSTRUCTIONS: 0 instructions at aaaaaaa, 250 instructions at ccccccc.');
+    });
+
+    it('measures percent change from the first snapshot of the chosen section', async () => {
+      fetchHistory.mockResolvedValue(history);
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      fireEvent.click(screen.getByRole('button', { name: '% change' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Select snapshots 2 to 3' }));
+
+      expect(cpuSummary()).toHaveTextContent('CPU_INSTRUCTIONS: +25% at ccccccc since bbbbbbb.');
+      expect(screen.getByRole('region', { name: 'CPU instructions' })).not.toHaveTextContent('is measured from');
+    });
+
+    it('zooms compared functions and measures each from its own first value; by function stays absolute', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: [
+          snapshot('aaaaaaa', [fn('mint', 0), fn('burn', 400)]),
+          snapshot('bbbbbbb', [fn('mint', 200), fn('burn', 400)]),
+          snapshot('ccccccc', [fn('mint', 250), fn('burn', 500)]),
+          snapshot('ddddddd', [fn('mint', 300), fn('burn', 800)]),
+        ],
+      });
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+
+      fireEvent.click(screen.getByRole('checkbox', { name: 'mint' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'burn' }));
+      fireEvent.click(screen.getByRole('button', { name: '% change' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Select snapshots 2 to 3' }));
+
+      const items = within(screen.getByRole('list', { name: 'CPU instructions summary' })).getAllByRole('listitem');
+      expect(items[0]).toHaveTextContent('mint: +25% at ccccccc since bbbbbbb.');
+      expect(items[1]).toHaveTextContent('burn: +25% at ccccccc since bbbbbbb.');
+
+      fireEvent.click(screen.getByRole('checkbox', { name: 'mint' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'burn' }));
+      fireEvent.click(screen.getByRole('button', { name: 'By function' }));
+      expect(screen.queryByRole('group', { name: 'Chart values' })).not.toBeInTheDocument();
+      expect(screen.getByText('The by-function view shows absolute values only.')).toBeInTheDocument();
+      // The range still applies to the stacked charts.
+      expect(screen.getByRole('status', { name: 'Visible range' })).toHaveTextContent('Showing 2 of 4 snapshots, bbbbbbb to ccccccc.');
     });
   });
 });

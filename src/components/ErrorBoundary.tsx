@@ -58,6 +58,11 @@ export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBo
   }
 
   componentDidMount(): void {
+    // A child that throws on the first render mounts this boundary already showing the error,
+    // so componentDidUpdate never sees the change.
+    if (this.state.error !== null) {
+      this.alertRef.current?.focus();
+    }
     if (this.props.level === 'page') {
       window.addEventListener('unhandledrejection', this.handleUnhandledRejection);
       window.addEventListener('error', this.handleWindowError);

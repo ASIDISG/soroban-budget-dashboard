@@ -174,43 +174,68 @@ function validateFunctionEntry(
   }
 }
 
-// Checks the history's shape, every snapshot's schema_version and metadata,
-// and every function entry before any field is used.
-export function parseHistory(data: unknown): SnapshotHistory {
-  if (!isRecord(data) || !Array.isArray(data.snapshots)) {
-    throw new Error('The data source is not a snapshot history: expected an object with a "snapshots" array.');
-  }
+function checkSnapshot(snapshot: unknown, i: number): asserts snapshot is Snapshot {
   const supported = SUPPORTED_SCHEMA_VERSIONS.join(', ');
-  data.snapshots.forEach((snapshot: unknown, i: number) => {
-    if (!isRecord(snapshot)) {
-      throw new Error(`Snapshot ${i + 1} is not an object.`);
-    }
-    const commit = typeof snapshot.commit_sha === 'string' && snapshot.commit_sha !== ''
-      ? ` (commit ${snapshot.commit_sha.substring(0, 7)})`
-      : '';
-    const snapshotLabel = `Snapshot ${i + 1}${commit}`;
-    const version = snapshot.schema_version;
-    if (typeof version !== 'string' || version === '') {
-      throw new Error(`${snapshotLabel} has no schema_version. Supported versions: ${supported}.`);
-    }
-    if (!SUPPORTED_SCHEMA_VERSIONS.includes(version)) {
-      throw new Error(`${snapshotLabel} has schema_version "${version}", which this dashboard does not support. Supported versions: ${supported}.`);
-    }
-    if (typeof snapshot.commit_sha !== 'string') {
-      throw new Error(`${snapshotLabel} has invalid "commit_sha": expected a string.`);
-    }
-    if (typeof snapshot.generated_at !== 'string') {
-      throw new Error(`${snapshotLabel} has invalid "generated_at": expected a string.`);
-    }
-    if (!Array.isArray(snapshot.functions)) {
-      throw new Error(`${snapshotLabel} has no "functions" array.`);
-    }
-    snapshot.functions.forEach((fn: unknown, j: number) => {
-      validateFunctionEntry(fn, snapshotLabel, j);
-    });
+  if (!isRecord(snapshot)) {
+    throw new Error(`Snapshot ${i + 1} is not an object.`);
+  }
+  const commit = typeof snapshot.commit_sha === 'string' && snapshot.commit_sha !== ''
+    ? ` (commit ${snapshot.commit_sha.substring(0, 7)})`
+    : '';
+  const snapshotLabel = `Snapshot ${i + 1}${commit}`;
+  const version = snapshot.schema_version;
+  if (typeof version !== 'string' || version === '') {
+    throw new Error(`${snapshotLabel} has no schema_version. Supported versions: ${supported}.`);
+  }
+  if (!SUPPORTED_SCHEMA_VERSIONS.includes(version)) {
+    throw new Error(`${snapshotLabel} has schema_version "${version}", which this dashboard does not support. Supported versions: ${supported}.`);
+  }
+  if (typeof snapshot.commit_sha !== 'string') {
+    throw new Error(`${snapshotLabel} has invalid "commit_sha": expected a string.`);
+  }
+  if (typeof snapshot.generated_at !== 'string') {
+    throw new Error(`${snapshotLabel} has invalid "generated_at": expected a string.`);
+  }
+  if (!Array.isArray(snapshot.functions)) {
+    throw new Error(`${snapshotLabel} has no "functions" array.`);
+  }
+  snapshot.functions.forEach((fn: unknown, j: number) => {
+    validateFunctionEntry(fn, snapshotLabel, j);
   });
-  // The checks above cover what the dashboard relies on before reading fields.
-  return data as unknown as SnapshotHistory;
+}
+
+// Snapshots without metadata (generated_at is empty) sort as the oldest, keeping input order.
+function generatedAtMs(snapshot: Snapshot): number {
+  if (typeof snapshot.generated_at !== 'string' || snapshot.generated_at === '') return 0;
+  const time = Date.parse(snapshot.generated_at);
+  return Number.isNaN(time) ? 0 : time;
+}
+
+function chronological(snapshots: Snapshot[]): Snapshot[] {
+  return snapshots
+    .map((snapshot, index) => ({ snapshot, index, time: generatedAtMs(snapshot) }))
+    .sort((a, b) => a.time - b.time || a.index - b.index)
+    .map(entry => entry.snapshot);
+}
+
+// Checks the history's shape, every snapshot's schema_version and metadata, and
+// every function entry before any field is used. Accepts a history object, a single snapshot, or a list of
+// snapshots; a list becomes a history ordered by generated_at.
+export function parseHistory(data: unknown): SnapshotHistory {
+  if (isRecord(data) && Array.isArray(data.snapshots)) {
+    data.snapshots.forEach(checkSnapshot);
+    // The checks above cover what the dashboard relies on before reading fields.
+    return data as unknown as SnapshotHistory;
+  }
+  if (Array.isArray(data)) {
+    data.forEach(checkSnapshot);
+    return { snapshots: chronological(data) };
+  }
+  if (isRecord(data) && !('snapshots' in data) && ('schema_version' in data || 'functions' in data)) {
+    checkSnapshot(data, 0);
+    return { snapshots: [data] };
+  }
+  throw new Error('The data source is not a snapshot history: expected an object with a "snapshots" array, a single snapshot, or a list of snapshots.');
 }
 
 // The reason in a GitHub error response, with its documentation link when there is one.
@@ -266,7 +291,7 @@ function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
-    throw new Error('The data source did not return JSON. Check that the URL points to a history.json file.');
+    throw new Error('The data source did not return JSON. Check that the URL points to a history or snapshot JSON file.');
   }
 }
 

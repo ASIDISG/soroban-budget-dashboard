@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import ErrorBoundary, { sanitizeTechnicalDetails } from './ErrorBoundary';
@@ -94,7 +94,9 @@ describe('ErrorBoundary', () => {
 
     const event = new Event('unhandledrejection', { cancelable: true }) as PromiseRejectionEvent;
     Object.defineProperty(event, 'reason', { value: new Error('Async failure') });
-    window.dispatchEvent(event);
+    act(() => {
+      window.dispatchEvent(event);
+    });
 
     expect(event.defaultPrevented).toBe(true);
     expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong');
