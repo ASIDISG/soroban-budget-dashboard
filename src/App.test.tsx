@@ -1,12 +1,13 @@
 import { cloneElement, isValidElement } from 'react';
 import type { ComponentProps } from 'react';
-import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
+import { createEvent, render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import App from './App';
 import * as api from './api';
 import type { Snapshot, SnapshotFunction, SnapshotHistory } from './api';
 import { RECENT_SOURCES_KEY } from './recentSources';
+import { NUMBER_SETTINGS_KEY } from './numbers';
 
 // Mock the API fetch module
 vi.mock('./api', async () => {
@@ -283,7 +284,10 @@ describe('Dashboard App UI Component', () => {
 
       const alerts = await screen.findByRole('region', { name: 'Trend alerts' });
       expect(alerts).toHaveTextContent('CPU instructions rose in each of the last 3 measurements, +14.2% in total (no single step above 10%)');
-      expect(alerts).toHaveTextContent('1,000 (c000001) → 1,040 (c000002) → 1,080 (c000003) → 1,142 (c000004)');
+      // Compact by default, with enough digits to tell the values apart; screen readers get the whole value.
+      const shown = (el: HTMLElement) => [...el.querySelectorAll('[data-copy] [aria-hidden="true"]')].map(n => n.textContent);
+      expect(shown(alerts)).toEqual(['1K', '1.04K', '1.08K', '1.14K']);
+      expect(alerts).toHaveTextContent('1,000 instructions (c000001) → 1.04K1,040 instructions (c000002) → 1.08K1,080 instructions (c000003) → 1.14K1,142 instructions (c000004)');
       expect(alerts).not.toHaveTextContent('burn');
       // The single-commit card does not see this: no step is above 10%.
       expect(screen.getByText('Clear')).toBeInTheDocument();
@@ -596,7 +600,7 @@ describe('Dashboard App UI Component', () => {
       const table = await screen.findByRole('region', { name: 'Functions' });
       const rows = within(table).getAllByRole('row').slice(1);
       expect(rows.map(r => within(r).getByRole('rowheader').textContent)).toEqual(['mint', 'burn', 'old']);
-      expect(rows[0]).toHaveTextContent('150+50%');
+      expect(rows[0]).toHaveTextContent('150150 instructions+50%');
       expect(rows[1]).toHaveTextContent('200');
       expect(rows[2]).toHaveTextContent('aaaaaaanot in latest snapshot');
       // Schema 1.0 snapshots have no entry counts and no network-cap figure.
@@ -634,7 +638,7 @@ describe('Dashboard App UI Component', () => {
       fireEvent.keyDown(picker, { key: 'Enter' });
 
       const rows = within(screen.getByRole('region', { name: 'History of mint' })).getAllByRole('row').slice(1);
-      expect(rows[0]).toHaveTextContent('150+50%');
+      expect(rows[0]).toHaveTextContent('150150 instructions+50%');
       expect(rows[1]).toHaveTextContent('100');
       expect(rows[1]).not.toHaveTextContent('%');
     });
@@ -934,10 +938,9 @@ describe('Dashboard App UI Component', () => {
       render(<App />);
 
       const movers = await screen.findByRole('region', { name: 'Top movers' });
-      expect(within(movers).getByText('+50')).toBeInTheDocument();
-      expect(within(movers).getByText('(+50%)')).toBeInTheDocument();
-      expect(within(movers).getByText('-50')).toBeInTheDocument();
-      expect(within(movers).getByText('(-25%)')).toBeInTheDocument();
+      // The sign, the number (with its whole value for screen readers) and the percent change.
+      const items = within(movers).getAllByRole('listitem').map(li => li.textContent);
+      expect(items).toEqual(['mint+5050 instructions (+50%)', 'burn-5050 instructions (-25%)']);
       expect(within(movers).getByText(/1 function without a comparable earlier value excluded/i)).toBeInTheDocument();
 
       fireEvent.click(within(movers).getByRole('button', { name: 'Show history of mint' }));
@@ -967,5 +970,115 @@ describe('Dashboard App UI Component', () => {
       const changes = await screen.findByRole('region', { name: 'Function changes' });
       expect(within(changes).getByText('No functions were added or removed across the recorded commits.')).toBeInTheDocument();
     });
+  });
+});
+
+describe('readable numbers', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.localStorage.clear();
+  });
+
+  // The visible text of every number in an element (the exact value is for screen readers).
+  const shown = (el: HTMLElement) => [...el.querySelectorAll('[data-copy] [aria-hidden="true"]')].map(n => n.textContent);
+
+  const big = () => ({
+    snapshots: [
+      snapshot('c000001', [{ ...fn('swap', 38_000_000), read_bytes: 1_536, write_bytes: 80 }, fn('mint', 3_821_455)]),
+      snapshot('c000002', [{ ...fn('swap', 38_214_556), read_bytes: 2_048, write_bytes: 80 }, { ...fn('mint', 38_219_999), read_bytes: 1_536 }]),
+    ],
+  });
+
+  it('shows compact numbers by default, with more digits where two would look the same', async () => {
+    fetchHistory.mockResolvedValue(big());
+    render(<App />);
+
+    const table = await screen.findByRole('region', { name: 'Functions' });
+    const rows = within(table).getAllByRole('row').slice(1);
+    // 38,214,556 and 38,219,999 would both read 38.2M.
+    expect(shown(rows[0])[0]).toBe('38.21M');
+    expect(shown(rows[1])[0]).toBe('38.22M');
+    // Bytes keep their unit.
+    expect(shown(rows[0]).slice(1, 3)).toEqual(['2,048 B', '80 B']);
+    // Screen readers get the whole value and its unit.
+    expect(within(rows[0]).getByText('38,214,556 instructions')).toHaveClass('sr-only');
+    expect(within(rows[0]).getByText('38,214,556 instructions').parentElement).toHaveAttribute('title', '38,214,556 instructions');
+  });
+
+  it('shows exact numbers and KiB on request, and keeps the choice', async () => {
+    fetchHistory.mockResolvedValue(big());
+    const { unmount } = render(<App />);
+    const table = await screen.findByRole('region', { name: 'Functions' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Exact (38,214,556)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'KiB' }));
+    const row = within(table).getAllByRole('row')[1];
+    expect(shown(row).slice(0, 3)).toEqual(['38,214,556', '2 KiB', '0.08 KiB']);
+    expect(JSON.parse(window.localStorage.getItem(NUMBER_SETTINGS_KEY)!)).toEqual({ compact: false, kib: true });
+
+    unmount();
+    render(<App />);
+    expect(await screen.findByRole('button', { name: 'KiB' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Exact (38,214,556)' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('copies the exact numbers, laid out for a spreadsheet', async () => {
+    fetchHistory.mockResolvedValue(big());
+    render(<App />);
+    const table = await screen.findByRole('region', { name: 'Functions' });
+    const row = within(table).getAllByRole('row')[1];
+
+    const range = document.createRange();
+    range.selectNode(row);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    const setData = vi.fn();
+    const copy = createEvent.copy(row, { clipboardData: { setData } });
+    fireEvent(row, copy);
+
+    expect(copy.defaultPrevented).toBe(true);
+    const [type, text] = setData.mock.calls[0];
+    expect(type).toBe('text/plain');
+    expect((text as string).split('\t').slice(2, 5)).toEqual(['38,214,556+0.6%', '2,048 B+33.3%', '80 B±0%']);
+    window.getSelection()!.removeAllRanges();
+  });
+
+  it('leaves copying alone where no number is selected', async () => {
+    fetchHistory.mockResolvedValue(big());
+    render(<App />);
+    const heading = await screen.findByText('RESOURCE_TELEMETRY');
+    const range = document.createRange();
+    range.selectNodeContents(heading);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    const copy = createEvent.copy(heading, { clipboardData: { setData: vi.fn() } });
+    fireEvent(heading, copy);
+    expect(copy.defaultPrevented).toBe(false);
+    window.getSelection()!.removeAllRanges();
+  });
+
+  it('explains the network-cap share next to the tables', async () => {
+    fetchHistory.mockResolvedValue(big());
+    render(<App />);
+    expect(await screen.findByRole('region', { name: 'Functions' })).toHaveTextContent(
+      'Of network cap: the largest share of any per-transaction network limit (CPU, read and write bytes, footprint entries) the function used',
+    );
+  });
+
+  it('describes the charts with whole values and units for screen readers', async () => {
+    fetchHistory.mockResolvedValue(big());
+    render(<App />);
+    const summary = await screen.findByRole('list', { name: 'CPU instructions summary' });
+    expect(summary).toHaveTextContent('41,821,455 instructions at c000001, 76,434,555 instructions at c000002.');
+  });
+
+  it('uses the same numbers in the top movers and keeps a small change visible', async () => {
+    fetchHistory.mockResolvedValue({
+      snapshots: [snapshot('c000001', [fn('swap', 38_214_556)]), snapshot('c000002', [fn('swap', 38_229_556)])],
+    });
+    render(<App />);
+    const movers = await screen.findByRole('region', { name: 'Top movers' });
+    // +15,000 on 38 million is +0.04%, which one decimal would show as ±0%.
+    expect(within(movers).getAllByRole('listitem')[0]).toHaveTextContent('swap+15K15,000 instructions (+0.04%)');
   });
 });

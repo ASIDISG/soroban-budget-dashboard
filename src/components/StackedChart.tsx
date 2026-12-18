@@ -1,8 +1,10 @@
-import { memo, useId, useMemo, useState } from 'react';
+import { memo, useContext, useId, useMemo, useState } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import type { Snapshot } from '../api';
 import { stackedSeries } from '../metrics';
 import type { MetricKey } from '../metrics';
+import { exactNumber, METRIC_UNITS, shortNumber } from '../numbers';
+import { NumberSettingsContext } from '../numberContext';
 
 interface StackedChartProps {
   title: string;
@@ -17,11 +19,12 @@ const COLORS = ['#00ff9d', '#ff0080', '#00b3ff', '#ffd400', '#b266ff', '#ff8a00'
 // shortcut: textures repeat after ten parts (an opened 'other' with many functions); the tooltip still names each.
 const TEXTURES = ['', 'M0 8L8 0', 'M0 4H8', 'M4 0V8', 'M0 8L8 0M0 0L8 8', 'M3 3h2v2h-2z', 'M0 0L8 8', 'M0 2H8M0 6H8', 'M2 0V8M6 0V8', 'M0 4H8M4 0V8'];
 
-const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 const axisTick = { fill: '#00ff9d', fontSize: 10, fontFamily: 'monospace' };
 
 function StackedChart({ title, unit, metric, snapshots }: StackedChartProps) {
   const [openOther, setOpenOther] = useState(false);
+  const settings = useContext(NumberSettingsContext);
+  const numberUnit = METRIC_UNITS[metric];
   const { parts, rows, grouped } = useMemo(() => stackedSeries(snapshots, metric, openOther), [snapshots, metric, openOther]);
   // Pattern ids are page-wide, and useId's characters are not all valid in url(#...).
   const idPrefix = `stack-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
@@ -51,7 +54,7 @@ function StackedChart({ title, unit, metric, snapshots }: StackedChartProps) {
               <YAxis
                 stroke="#00ff9d"
                 tick={axisTick}
-                tickFormatter={(value: number) => compact.format(value)}
+                tickFormatter={(value: number) => shortNumber(value, numberUnit, settings)}
                 axisLine={{ stroke: '#00ff9d', strokeOpacity: 0.3 }}
                 tickLine={false}
                 tickMargin={12}
@@ -62,7 +65,7 @@ function StackedChart({ title, unit, metric, snapshots }: StackedChartProps) {
                 contentStyle={{ backgroundColor: 'rgba(3, 3, 3, 0.9)', border: '1px solid #00ff9d', borderRadius: '0px', padding: '12px', fontFamily: 'monospace' }}
                 itemStyle={{ color: '#ffffff', padding: '4px 0', fontSize: '12px' }}
                 labelStyle={{ color: '#00ff9d', marginBottom: '8px', fontWeight: 'bold', fontSize: '12px' }}
-                formatter={(value) => `${Number(value).toLocaleString()} ${unit}`}
+                formatter={(value) => exactNumber(Number(value), numberUnit, settings.locale)}
                 cursor={{ fill: 'rgba(0,255,157,0.08)' }}
                 itemSorter={item => -rank(item.dataKey)}
               />

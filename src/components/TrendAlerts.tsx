@@ -1,8 +1,11 @@
-import { memo } from 'react';
+import { memo, useContext } from 'react';
 import { TrendingUp, CheckCircle2 } from 'lucide-react';
 import { CAP_HORIZON_COMMITS, CAP_WARNING_PCT, CAP_WINDOW, CREEP_RISES, CREEP_TOTAL_PCT } from '../trends';
 import type { CapTrend, CreepTrend, Trend } from '../trends';
 import type { MetricKey } from '../metrics';
+import { formatDecimal, METRIC_UNITS, numberFormatter } from '../numbers';
+import { NumberSettingsContext } from '../numberContext';
+import { Num } from './Num';
 
 const METRIC_LABELS: Record<MetricKey, string> = {
   cpu_instructions: 'CPU instructions',
@@ -12,8 +15,7 @@ const METRIC_LABELS: Record<MetricKey, string> = {
   write_entries: 'Read-write entries',
 };
 
-const integer = new Intl.NumberFormat('en-US');
-const oneDecimal = (n: number) => String(Math.round(n * 10) / 10);
+const oneDecimal = (n: number) => formatDecimal(n);
 
 function CapLine({ trend }: { trend: CapTrend }) {
   const latest = trend.recent[trend.recent.length - 1];
@@ -31,6 +33,8 @@ function CapLine({ trend }: { trend: CapTrend }) {
 }
 
 function CreepLine({ trend }: { trend: CreepTrend }) {
+  const settings = useContext(NumberSettingsContext);
+  const format = numberFormatter(trend.values, METRIC_UNITS[trend.metric], settings);
   return (
     <>
       <p>
@@ -38,7 +42,12 @@ function CreepLine({ trend }: { trend: CreepTrend }) {
         {trend.largestStepPct <= CREEP_TOTAL_PCT && ` (no single step above ${CREEP_TOTAL_PCT}%)`}
       </p>
       <p className="text-[#00ff9d]/50">
-        {trend.values.map((v, i) => `${integer.format(v)} (${trend.commits[i] || 'no commit'})`).join(' → ')}
+        {trend.values.map((v, i) => (
+          <span key={i}>
+            {i > 0 && ' → '}
+            <Num shown={format(v)} /> ({trend.commits[i] || 'no commit'})
+          </span>
+        ))}
       </p>
     </>
   );
