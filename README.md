@@ -19,11 +19,18 @@ Budget Gate is not audited and not production-ready.
 
 ## What it shows
 
-- **Data source.** Enter a URL in the `DATASOURCE_URL` box. It must return a history: an object with a `snapshots` array of [core snapshots](https://github.com/BudgetGate/soroban-budget-core/blob/main/SCHEMA.md) with `schema_version` `1.0` or `2.0`. Two forms work:
+- **Data source.** Enter a URL in the `DATASOURCE_URL` box. It must return JSON in one of these forms, using [core snapshots](https://github.com/BudgetGate/soroban-budget-core/blob/main/SCHEMA.md) with `schema_version` `1.0` or `2.0`:
+  - a history: an object with a `snapshots` array;
+  - a single snapshot: an object with `schema_version`, `functions` and the other snapshot fields;
+  - a list of snapshots: a JSON array of snapshot objects, without the wrapper; it becomes a history ordered by each snapshot's `generated_at` time.
+
+  Two URL schemes work:
   - `https://…`: any URL that returns the JSON.
   - `github://owner/repo/branch/path/to/history.json`: a file in a public repository, read through the GitHub REST API without a token (60 requests per hour per IP address).
 
-  The [GitHub Action](https://github.com/BudgetGate/soroban-budget-action) writes this file when its `history-branch` input is set: each push to the default branch appends that commit's snapshot to `history.json` on the branch. For a public repository, enter `https://raw.githubusercontent.com/<owner>/<repo>/budgetgate-history/history.json` (GitHub serves it to browsers on other sites and may cache it for up to 5 minutes).
+  The [GitHub Action](https://github.com/BudgetGate/soroban-budget-action) writes this file when its `history-branch` input is set: each push to the default branch appends that commit's snapshot to `history.json` on the branch. For a public repository, enter `https://raw.githubusercontent.com/<owner>/<repo>/budgetgate-history/history.json` (GitHub serves it to browsers on other sites and may cache it for up to 5 minutes). To look at a snapshot written locally by core, serve the file over `http://localhost` or load it from a repository; the same schema checks apply.
+
+  A single snapshot is shown as a history with one entry. Because there is nothing to compare, its change percentages are empty, the regression card says it needs two snapshots instead of showing **Clear**, and trend alerts say they need at least two snapshots. A first-run guide explains what the single snapshot's numbers mean and how to start a history.
 
   Without a URL, the page shows built-in examples under a **Sample data** note. They are not measurements.
 - **Charts**, per snapshot, for one function or all functions summed:
@@ -52,7 +59,7 @@ Budget Gate is not audited and not production-ready.
 
 ## Development
 
-How the app loads, checks and charts the history, and why: [ARCHITECTURE.md](ARCHITECTURE.md).
+How the app loads, checks and charts the history, and why: [ARCHITECTURE.md](ARCHITECTURE.md). Tests use real snapshots copied from core's `testdata/` with their origin stated in [`src/testdata/README.md`](src/testdata/README.md).
 
 Requires Node.js 24 (what CI uses).
 

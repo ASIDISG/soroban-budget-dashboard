@@ -13,6 +13,7 @@ import { EmptyScreen, ErrorScreen, LoadingScreen, RateLimitedScreen } from '../c
 import StatusCards from '../components/StatusCards';
 import TelemetryGuide from '../components/TelemetryGuide';
 import TrendAlerts from '../components/TrendAlerts';
+import SingleSnapshotGuide from '../components/SingleSnapshotGuide';
 import { capRuleApplies, findTrends } from '../trends';
 import { useHistory } from '../useHistory';
 import type { FetchInfo, HistoryState } from '../useHistory';
@@ -127,6 +128,8 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
         </div>
       )}
 
+      {snapshots.length === 1 && <SingleSnapshotGuide snapshot={snapshots[0]} />}
+
       {fetchInfo && (
         <p role="status" aria-label="Fetch time" className="text-[10px] text-[#00ff9d]/60 uppercase mb-4 flex items-center gap-2">
           <Clock className="w-3 h-3 shrink-0" />
@@ -140,10 +143,11 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
       <StatusCards
         latestSnapshot={snapshots[snapshots.length - 1]}
         hasRegression={hasRegression}
+        hasComparison={snapshots.length >= 2}
         functionCount={allFunctions.length}
       />
 
-      <TrendAlerts trends={trends} capRuleApplies={capRuleUsable} onSelect={onSelect} />
+      <TrendAlerts trends={trends} capRuleApplies={capRuleUsable} snapshotCount={snapshots.length} onSelect={onSelect} />
 
       {/* Charts Section */}
       <div className="glass-panel overflow-hidden">
