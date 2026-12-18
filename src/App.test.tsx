@@ -1,12 +1,13 @@
 import { cloneElement, isValidElement } from 'react';
 import type { ComponentProps } from 'react';
-import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import App from './App';
 import * as api from './api';
 import type { Snapshot, SnapshotFunction, SnapshotHistory } from './api';
 import { RECENT_SOURCES_KEY } from './recentSources';
+import { TIME_SETTINGS_KEY } from './time';
 
 // Mock the API fetch module
 vi.mock('./api', async () => {
@@ -98,13 +99,15 @@ describe('Dashboard App UI Component', () => {
 
   it('shows a rate-limited state with the retry time', async () => {
     const retryAt = new Date(Date.UTC(2026, 9, 27, 13, 0, 0));
+    // UTC in the sortable form, so the test does not depend on this computer's zone or language.
+    window.localStorage.setItem(TIME_SETTINGS_KEY, JSON.stringify({ zone: 'utc', style: 'sortable' }));
     fetchHistory.mockRejectedValue(new api.RateLimitError('The data source is rate-limiting requests (HTTP 403).', retryAt));
 
     render(<App />);
 
     expect(await screen.findByText('RATE_LIMITED')).toBeInTheDocument();
     expect(screen.getByText('The data source is rate-limiting requests (HTTP 403).')).toBeInTheDocument();
-    expect(screen.getByText(`Try again after ${retryAt.toLocaleString()}.`)).toBeInTheDocument();
+    expect(screen.getByText('RATE_LIMITED').parentElement).toHaveTextContent('Try again after 2026-10-27 13:00:00 UTC');
     expect(screen.queryByText('CRITICAL SYSTEM ERROR')).not.toBeInTheDocument();
   });
 
@@ -252,8 +255,9 @@ describe('Dashboard App UI Component', () => {
     });
 
     it('says when a github:// history was fetched and until when it is reused', async () => {
-      const fetchedAt = new Date(2026, 9, 29, 12, 0, 0);
-      const freshUntil = new Date(2026, 9, 29, 12, 1, 0);
+      const fetchedAt = new Date(Date.UTC(2026, 9, 29, 12, 0, 0));
+      const freshUntil = new Date(Date.UTC(2026, 9, 29, 12, 1, 0));
+      window.localStorage.setItem(TIME_SETTINGS_KEY, JSON.stringify({ zone: 'utc', style: 'sortable' }));
       vi.mocked(api.githubFetchInfo).mockReturnValue({ fetchedAt, freshUntil });
       fetchHistory.mockResolvedValue({ snapshots: [snapshot('abc1234', [fn('mint', 100)])] });
       render(<App />);
@@ -263,8 +267,9 @@ describe('Dashboard App UI Component', () => {
       applyUrl('github://o/r/budgetgate-history/history.json');
 
       const status = await screen.findByRole('status', { name: 'Fetch time' });
-      expect(status).toHaveTextContent(`Fetched from GitHub at ${fetchedAt.toLocaleTimeString()}.`);
-      expect(status).toHaveTextContent(`Refreshing before ${freshUntil.toLocaleTimeString()} reuses this copy`);
+      expect(status).toHaveTextContent('Fetched from GitHub at 2026-10-29 12:00:00 UTC');
+      expect(status).toHaveTextContent('Refreshing before 2026-10-29 12:01:00 UTC');
+      expect(status).toHaveTextContent('reuses this copy');
       expect(api.githubFetchInfo).toHaveBeenCalledWith('github://o/r/budgetgate-history/history.json');
     });
   });
@@ -967,5 +972,159 @@ describe('Dashboard App UI Component', () => {
       const changes = await screen.findByRole('region', { name: 'Function changes' });
       expect(within(changes).getByText('No functions were added or removed across the recorded commits.')).toBeInTheDocument();
     });
+  });
+});
+
+describe('times in local time or UTC', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.localStorage.clear();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.mocked(api.githubFetchInfo).mockReturnValue(null);
+  });
+
+  // "How long ago" follows the reader's language; the time module's own tests pin the language.
+  const ago = (value: number, unit: Intl.RelativeTimeFormatUnit) => new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' }).format(value, unit);
+
+  function applyUrl(url: string) {
+    fireEvent.change(screen.getByPlaceholderText('DATASOURCE_URL'), { target: { value: url } });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh Data' }));
+  }
+
+  const history = () => ({
+    snapshots: [
+      { ...snapshot('c000001', [fn('mint', 1000)]), generated_at: '2026-10-25T00:30:00Z' },
+      { ...snapshot('c000002', [fn('mint', 1100)]), generated_at: 'not a time' },
+      { ...snapshot('c000003', [fn('mint', 1200)]), generated_at: '2026-10-25T01:30:00Z' },
+    ],
+  });
+
+  async function openMintHistory() {
+    const table = await screen.findByRole('region', { name: 'Functions' });
+    fireEvent.click(within(table).getByRole('button', { name: 'Show history of mint' }));
+    return screen.getByRole('region', { name: 'History of mint' });
+  }
+
+  it('starts in the reader\'s own zone, names it, and gives each time its exact instant', async () => {
+    fetchHistory.mockResolvedValue(history());
+    render(<App />);
+
+    const zone = screen.getByRole('group', { name: 'Time zone' });
+    expect(within(zone).getByRole('button', { name: /^Local \(.+\)$/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(zone).getByRole('button', { name: 'UTC' })).toHaveAttribute('aria-pressed', 'false');
+
+    const rows = within(await openMintHistory()).getAllByRole('row').slice(1);
+    const times = rows.map(r => r.querySelector('time'));
+    expect(times.map(t => t?.getAttribute('datetime') ?? null)).toEqual(['2026-10-25T01:30:00.000Z', null, '2026-10-25T00:30:00.000Z']);
+    // An invalid time reads "not recorded", not a date or 0.
+    expect(rows[1]).toHaveTextContent('not recorded');
+  });
+
+  it('switches every time to UTC and to the sortable form, and keeps the choice', async () => {
+    fetchHistory.mockResolvedValue(history());
+    const { unmount } = render(<App />);
+    const historyRegion = await openMintHistory();
+
+    fireEvent.click(screen.getByRole('button', { name: 'UTC' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sortable' }));
+
+    const rows = within(historyRegion).getAllByRole('row').slice(1);
+    expect(rows[0]).toHaveTextContent('2026-10-25 01:30:00 UTC');
+    expect(rows[2]).toHaveTextContent('2026-10-25 00:30:00 UTC');
+    expect(JSON.parse(window.localStorage.getItem(TIME_SETTINGS_KEY)!)).toEqual({ zone: 'utc', style: 'sortable' });
+
+    unmount();
+    render(<App />);
+    expect(screen.getByRole('button', { name: 'UTC' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Sortable' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('uses the same form in the single-snapshot note', async () => {
+    window.localStorage.setItem(TIME_SETTINGS_KEY, JSON.stringify({ zone: 'utc', style: 'sortable' }));
+    fetchHistory.mockResolvedValue({ snapshots: [{ ...snapshot('c000001', [fn('mint', 1)]), generated_at: '2026-08-01T12:00:00Z' }] });
+    render(<App />);
+    expect(await screen.findByRole('note', { name: 'Single snapshot' })).toHaveTextContent('(generated 2026-08-01 12:00:00 UTC)');
+  });
+
+  it('says "not recorded" in the single-snapshot note for a missing time', async () => {
+    fetchHistory.mockResolvedValue({ snapshots: [{ ...snapshot('c000001', [fn('mint', 1)]), generated_at: '' }] });
+    render(<App />);
+    expect(await screen.findByRole('note', { name: 'Single snapshot' })).toHaveTextContent('(generated not recorded)');
+  });
+
+  it('keeps "how long ago" current without drawing the charts again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-12-03T12:00:00Z'));
+    window.localStorage.setItem(TIME_SETTINGS_KEY, JSON.stringify({ zone: 'utc', style: 'sortable' }));
+    const fetchedAt = new Date('2026-12-03T11:58:00Z');
+    vi.mocked(api.githubFetchInfo).mockReturnValue({ fetchedAt, freshUntil: fetchedAt });
+    fetchHistory.mockResolvedValue({ snapshots: [snapshot('c000001', [fn('mint', 1)]), snapshot('c000002', [fn('mint', 2)])] });
+    render(<App />);
+    await screen.findByRole('region', { name: 'CPU instructions' });
+    applyUrl('github://o/r/budgetgate-history/history.json');
+
+    const status = await screen.findByRole('status', { name: 'Fetch time' });
+    expect(status).toHaveTextContent(`Fetched from GitHub at 2026-12-03 11:58:00 UTC (${ago(-2, 'minute')}).`);
+    const chartsDrawn = chartRender.mock.calls.length;
+
+    act(() => {
+      vi.advanceTimersByTime(120_000);
+    });
+    expect(status).toHaveTextContent(`(${ago(-4, 'minute')})`);
+    expect(chartRender.mock.calls.length).toBe(chartsDrawn);
+  });
+
+  it('shows the rate limit\'s retry time in the chosen form, with how long until then', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-12-03T12:00:00Z'));
+    window.localStorage.setItem(TIME_SETTINGS_KEY, JSON.stringify({ zone: 'utc', style: 'sortable' }));
+    fetchHistory.mockRejectedValue(new api.RateLimitError('Rate limited.', new Date('2026-12-03T12:10:00Z')));
+    render(<App />);
+
+    expect((await screen.findByText('RATE_LIMITED')).parentElement).toHaveTextContent(`Try again after 2026-12-03 12:10:00 UTC (${ago(10, 'minute')}).`);
+    fireEvent.click(screen.getByRole('button', { name: /^Local/ }));
+    expect(screen.getByText('RATE_LIMITED').parentElement?.querySelector('time')).toHaveAttribute('datetime', '2026-12-03T12:10:00.000Z');
+  });
+});
+
+describe('the latest commit card', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.localStorage.clear();
+  });
+
+  it('shows its generation time in the chosen form, or not recorded', async () => {
+    window.localStorage.setItem(TIME_SETTINGS_KEY, JSON.stringify({ zone: 'utc', style: 'sortable' }));
+    fetchHistory.mockResolvedValue({ snapshots: [snapshot('c000001', [fn('mint', 1)]), { ...snapshot('c000002', [fn('mint', 2)]), generated_at: '2026-08-02T09:30:00Z' }] });
+    const { unmount } = render(<App />);
+    expect(await screen.findByText(/^GEN_TIME:/)).toHaveTextContent('GEN_TIME: 2026-08-02 09:30:00 UTC');
+    unmount();
+
+    fetchHistory.mockResolvedValue({ snapshots: [snapshot('c000001', [fn('mint', 1)]), { ...snapshot('c000002', [fn('mint', 2)]), generated_at: 'garbage' }] });
+    render(<App />);
+    expect(await screen.findByText(/^GEN_TIME:/)).toHaveTextContent('GEN_TIME: not recorded');
+  });
+});
+
+describe('the time switch', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.localStorage.clear();
+  });
+
+  it('keeps both choices when they are made in quick succession', async () => {
+    fetchHistory.mockResolvedValue({ snapshots: [snapshot('c000001', [fn('mint', 1)])] });
+    render(<App />);
+    const utcButton = screen.getByRole('button', { name: 'UTC' });
+    const sortable = screen.getByRole('button', { name: 'Sortable' });
+    act(() => {
+      utcButton.click();
+      sortable.click();
+    });
+    expect(JSON.parse(window.localStorage.getItem(TIME_SETTINGS_KEY)!)).toEqual({ zone: 'utc', style: 'sortable' });
+    expect(utcButton).toHaveAttribute('aria-pressed', 'true');
+    expect(sortable).toHaveAttribute('aria-pressed', 'true');
   });
 });

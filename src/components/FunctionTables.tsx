@@ -2,6 +2,7 @@ import { memo, useMemo, useState } from 'react';
 import { ArrowLeft, ChevronRight, ListTree, History } from 'lucide-react';
 import { groupFunctionSummaries } from '../metrics';
 import type { FunctionGroup, FunctionGroupSeparator, FunctionRow, FunctionSummary, MetricKey } from '../metrics';
+import { Time } from './Time';
 
 const COLUMNS: { key: MetricKey; label: string }[] = [
   { key: 'cpu_instructions', label: 'CPU instructions' },
@@ -273,7 +274,7 @@ function FunctionHistoryTableView({ name, rows, onBack }: FunctionHistoryTablePr
             {newestFirst.map((row, i) => (
               <tr key={`${row.commit}-${i}`} className="border-b border-[#00ff9d]/10">
                 <th className={`${td} text-left text-[#00ff9d] font-bold`} scope="row">{formatCommit(row.commit)}</th>
-                <td className={`${td} text-[#00ff9d]/70`}>{row.generatedAt ? new Date(row.generatedAt).toLocaleString() : 'not recorded'}</td>
+                <td className={`${td} text-[#00ff9d]/70`}><Time value={row.generatedAt} /></td>
                 {row.present ? (
                   <>
                     {COLUMNS.map(c => <MetricCell key={c.key} row={row} metric={c.key} />)}

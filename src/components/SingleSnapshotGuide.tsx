@@ -1,10 +1,10 @@
 import { Info } from 'lucide-react';
 import type { Snapshot } from '../api';
+import { Time } from './Time';
 
 // Shown when the data source has only one snapshot, so the page says what the numbers
 // are, which comparisons are unavailable, and how to add more snapshots.
 function SingleSnapshotGuide({ snapshot }: { snapshot: Snapshot }) {
-  const generated = snapshot.generated_at || 'not recorded';
   return (
     <div role="note" aria-label="Single snapshot" className="glass-panel p-6 mb-8 border border-[#00ff9d]/40 bg-[#00ff9d]/5 flex items-start gap-4">
       <Info className="w-6 h-6 text-[#00ff9d] shrink-0" />
@@ -13,7 +13,7 @@ function SingleSnapshotGuide({ snapshot }: { snapshot: Snapshot }) {
         <p>
           These numbers are one measurement, not a history: CPU instructions, read/write bytes and footprint
           entries are the resources each function used in a single run on {snapshot.network || 'an unknown network'}{' '}
-          (generated {generated}). There is no earlier snapshot to compare with, so change percentages are empty
+          (generated <Time value={snapshot.generated_at} />). There is no earlier snapshot to compare with, so change percentages are empty
           and the regression card says it needs two snapshots.
         </p>
         <p>

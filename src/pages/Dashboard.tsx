@@ -18,6 +18,10 @@ import TrendAlerts from '../components/TrendAlerts';
 import TopMovers from '../components/TopMovers';
 import FunctionChanges from '../components/FunctionChanges';
 import SingleSnapshotGuide from '../components/SingleSnapshotGuide';
+import { Time, TimeControls } from '../components/Time';
+import { TimeSettingsContext } from '../timeContext';
+import { loadTimeSettings, saveTimeSettings } from '../time';
+import type { TimeSettings } from '../time';
 import { capRuleApplies, findTrends } from '../trends';
 import { clearRecentSources, forgetRecentSource, loadRecentSources, rememberRecentSource } from '../recentSources';
 import { useHistory } from '../useHistory';
@@ -140,8 +144,12 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
       {fetchInfo && (
         <p role="status" aria-label="Fetch time" className="text-[10px] text-[#00ff9d]/60 uppercase mb-4 flex items-center gap-2">
           <Clock className="w-3 h-3 shrink-0" />
-          Fetched from GitHub at {fetchInfo.fetchedAt.toLocaleTimeString()}.
-          {fetchInfo.freshUntil > fetchInfo.fetchedAt && ` Refreshing before ${fetchInfo.freshUntil.toLocaleTimeString()} reuses this copy, which GitHub marks as fresh until then.`}
+          <span>
+            Fetched from GitHub at <Time value={fetchInfo.fetchedAt} />.
+            {fetchInfo.freshUntil > fetchInfo.fetchedAt && (
+              <> Refreshing before <Time value={fetchInfo.freshUntil} /> reuses this copy, which GitHub marks as fresh until then.</>
+            )}
+          </span>
         </p>
       )}
 
@@ -318,6 +326,16 @@ function Dashboard() {
   const [range, setRange] = useState<IndexRange | null>(null);
   // Kept across functions and sources.
   const [relative, setRelative] = useState(false);
+  // Local time or UTC, readable or sortable: kept in this browser.
+  const [timeSettings, setTimeSettings] = useState<TimeSettings>(() => loadTimeSettings());
+  // Built on the latest choice, so two quick clicks both count.
+  const changeTimeSettings = useCallback((change: Partial<TimeSettings>) => {
+    setTimeSettings(current => {
+      const next = { ...current, ...change };
+      saveTimeSettings(next);
+      return next;
+    });
+  }, []);
 
   // Loading a source, or the same one again, shows the whole history.
   const applySource = useCallback((next: string) => { setRange(null); load(next); }, [load]);
@@ -360,9 +378,12 @@ function Dashboard() {
     <div className="min-h-screen p-4 md:p-8 relative z-10 selection:bg-[#00ff9d] selection:text-black">
       <Header onApplySource={applySource} recentSources={recentSources} onRemoveRecent={removeRecent} onClearRecent={clearRecent} />
 
-      <main className="max-w-7xl mx-auto space-y-8 relative z-10 font-mono">
-        {content(state)}
-      </main>
+      <TimeSettingsContext.Provider value={timeSettings}>
+        <main className="max-w-7xl mx-auto space-y-8 relative z-10 font-mono">
+          <TimeControls settings={timeSettings} onChange={changeTimeSettings} />
+          {content(state)}
+        </main>
+      </TimeSettingsContext.Provider>
     </div>
   );
 }

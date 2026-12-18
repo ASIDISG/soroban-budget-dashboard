@@ -1,5 +1,6 @@
 import { Activity, AlertTriangle, CheckCircle2, Database, Info, Server } from 'lucide-react';
 import type { Snapshot } from '../api';
+import { Time } from './Time';
 
 interface StatusCardsProps {
   latestSnapshot: Snapshot;
@@ -24,7 +25,7 @@ function StatusCards({ latestSnapshot, hasRegression, hasComparison, functionCou
         </div>
         <p className="text-3xl font-bold text-white tracking-tight mb-1">{latestSnapshot.commit_sha ? latestSnapshot.commit_sha.substring(0, 7) : 'not recorded'}</p>
         <p className="text-[10px] text-[#00ff9d]/50 uppercase mt-1">Most recent code snapshot analyzed.</p>
-        <p className="text-xs text-[#00ff9d]/60 mt-2 uppercase">GEN_TIME: {latestSnapshot.generated_at ? new Date(latestSnapshot.generated_at).toLocaleString() : 'not recorded'}</p>
+        <p className="text-xs text-[#00ff9d]/60 mt-2 uppercase">GEN_TIME: <Time value={latestSnapshot.generated_at} /></p>
       </div>
 
       <div className={`glass-panel p-6 flex items-center justify-between relative overflow-hidden group transition-all duration-300 ${tone('border-[#00ff9d]/30', 'border-[#00ff9d]/40 shadow-[0_0_15px_rgba(0,255,157,0.1)]', 'border-[#ff0080] shadow-[0_0_30px_rgba(255,0,128,0.3)] bg-[#ff0080]/5')}`}>
