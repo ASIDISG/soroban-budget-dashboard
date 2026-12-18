@@ -1,9 +1,11 @@
 import { useState, useMemo, useCallback } from 'react';
 import { Zap, ChevronDown, Clock, FlaskConical } from 'lucide-react';
 import type { SnapshotHistory } from '../api';
-import { comparisonRows, functionHistory, functionKey, functionSummaries, hasCpuRegression, MAX_COMPARED, toChartPoints } from '../metrics';
+import { comparisonRows, functionHistory, functionKey, functionSummaries, hasCpuRegression, MAX_COMPARED, METRIC_KEYS, toChartPoints, toRelativePoints } from '../metrics';
 import type { MetricKey } from '../metrics';
 import Header from '../components/Header';
+import HistoryRange from '../components/HistoryRange';
+import type { IndexRange } from '../components/HistoryRange';
 import MetricChart from '../components/MetricChart';
 import StackedChart from '../components/StackedChart';
 import { FunctionHistoryTable, FunctionsTable } from '../components/FunctionTables';
@@ -46,28 +48,56 @@ interface HistoryViewProps {
   // No names: all functions (the sum). One name: that function. Several: compared side by side.
   selection: string[];
   onSelectionChange: (selection: string[]) => void;
+  // The section of the history the charts show; null is the whole history.
+  range: IndexRange | null;
+  onRangeChange: (range: IndexRange | null) => void;
+  // Charts show percent change since the first visible snapshot instead of absolute values.
+  relative: boolean;
+  onRelativeChange: (relative: boolean) => void;
 }
 
 // The loaded history, which has at least one snapshot.
-function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChange }: HistoryViewProps) {
+function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChange, range, onRangeChange, relative, onRelativeChange }: HistoryViewProps) {
   const { snapshots } = history;
+  // A range from another history may not fit this one.
+  const visibleRange = useMemo<IndexRange>(
+    () => (range && range.endIndex < snapshots.length ? range : { startIndex: 0, endIndex: snapshots.length - 1 }),
+    [range, snapshots.length]
+  );
+  const zoomed = visibleRange.startIndex > 0 || visibleRange.endIndex < snapshots.length - 1;
+  // Charts draw the visible section only; alerts, cards and tables keep the whole history.
+  const visibleSnapshots = useMemo(
+    () => snapshots.slice(visibleRange.startIndex, visibleRange.endIndex + 1),
+    [snapshots, visibleRange]
+  );
+  // The range panel's overview: total CPU over the whole history.
+  const panorama = useMemo(() => toChartPoints(snapshots, 'all'), [snapshots]);
   const selectedFunction = selection.length === 0 ? 'all' : selection.length === 1 ? selection[0] : null;
   // With all functions selected: the total as one line, or stacked by function.
   const [byFunction, setByFunction] = useState(false);
+  const stacked = selectedFunction === 'all' && byFunction;
 
   const allFunctions = useMemo(
     () => Array.from(new Set(snapshots.flatMap(s => s.functions.map(f => f.name)))),
     [snapshots]
   );
   const chartData = useMemo(
-    () => (selectedFunction !== null ? toChartPoints(snapshots, selectedFunction) : []),
-    [snapshots, selectedFunction]
+    () => (selectedFunction !== null ? toChartPoints(visibleSnapshots, selectedFunction) : []),
+    [visibleSnapshots, selectedFunction]
   );
   const comparison = useMemo(() => {
     if (selectedFunction !== null) return [];
     const series = selection.map((name, i) => ({ key: functionKey(name), name, color: COMPARE_COLORS[i], dash: COMPARE_DASHES[i] }));
-    return COMPARE_METRICS.map(m => ({ ...m, series, data: comparisonRows(snapshots, selection, m.key) }));
-  }, [snapshots, selection, selectedFunction]);
+    return COMPARE_METRICS.map(m => {
+      const data = comparisonRows(visibleSnapshots, selection, m.key);
+      if (!relative) return { ...m, series, data, bases: undefined };
+      const shown = toRelativePoints(data, series.map(s => s.key));
+      return { ...m, series, data: shown.points, bases: shown.bases };
+    });
+  }, [visibleSnapshots, selection, selectedFunction, relative]);
+  const relativeData = useMemo(() => (relative ? toRelativePoints(chartData, METRIC_KEYS) : null), [relative, chartData]);
+  const shownData = relativeData ? relativeData.points : chartData;
+  const bases = relativeData?.bases;
   const summaries = useMemo(() => functionSummaries(snapshots), [snapshots]);
   // One history table per selected function: the charts' numbers as text.
   const selectedHistories = useMemo(
@@ -186,29 +216,63 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
           </div>
         )}
 
+        {stacked ? (
+          <p className="px-6 pt-6 text-[10px] text-[#00ff9d]/60 uppercase">The by-function view shows absolute values only.</p>
+        ) : (
+          <>
+            <div className="px-6 pt-6 flex items-center gap-3" role="group" aria-label="Chart values">
+              <span className="text-xs text-[#00ff9d] font-bold uppercase tracking-widest">VALUES:</span>
+              {[{ value: false, label: 'Absolute' }, { value: true, label: '% change' }].map(option => (
+                <button
+                  key={option.label}
+                  type="button"
+                  aria-pressed={relative === option.value}
+                  onClick={() => onRelativeChange(option.value)}
+                  className={`glass-button px-3 py-2 text-xs uppercase ${relative === option.value ? 'bg-[#00ff9d]/20 underline' : 'opacity-70'}`}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            {relative && (
+              <p className="px-6 pt-2 text-[10px] text-[#00ff9d]/60 uppercase">
+                Percent change since the first visible snapshot. A series that is unknown or 0 there starts from its first known non-zero value.
+              </p>
+            )}
+          </>
+        )}
+
+        {snapshots.length > 1 && <HistoryRange data={panorama} range={visibleRange} onChange={onRangeChange} />}
+
         {selectedFunction === null ? (
-          comparison.map(c => <MetricChart key={c.key} title={c.title} unit={c.unit} data={c.data} series={c.series} />)
-        ) : selectedFunction === 'all' && byFunction ? (
-          COMPARE_METRICS.map(m => <StackedChart key={m.key} title={m.title} unit={m.unit} metric={m.key} snapshots={snapshots} />)
+          comparison.map(c => <MetricChart key={c.key} title={c.title} unit={c.unit} data={c.data} series={c.series} bases={c.bases} fitAxis={zoomed} />)
+        ) : stacked ? (
+          COMPARE_METRICS.map(m => <StackedChart key={m.key} title={m.title} unit={m.unit} metric={m.key} snapshots={visibleSnapshots} />)
         ) : (
           <>
             <MetricChart
               title="CPU instructions"
               unit="instructions"
-              data={chartData}
+              data={shownData}
               series={CPU_SERIES}
+              bases={bases}
+              fitAxis={zoomed}
             />
             <MetricChart
               title="Ledger bytes"
               unit="bytes"
-              data={chartData}
+              data={shownData}
               series={BYTES_SERIES}
+              bases={bases}
+              fitAxis={zoomed}
             />
             <MetricChart
               title="Footprint entries"
               unit="entries"
-              data={chartData}
+              data={shownData}
               series={ENTRIES_SERIES}
+              bases={bases}
+              fitAxis={zoomed}
             />
           </>
         )}
@@ -228,6 +292,13 @@ function Dashboard() {
   const { source, state, load } = useHistory();
   // Kept here, so the selection survives loading another source.
   const [selection, setSelection] = useState<string[]>([]);
+  // The section of the history the charts show; null is the whole history.
+  const [range, setRange] = useState<IndexRange | null>(null);
+  // Kept across functions and sources.
+  const [relative, setRelative] = useState(false);
+
+  // Loading a source, or the same one again, shows the whole history.
+  const applySource = useCallback((next: string) => { setRange(null); load(next); }, [load]);
 
   const content = (current: HistoryState) => {
     switch (current.status) {
@@ -242,6 +313,10 @@ function Dashboard() {
           isSample={!source}
           selection={selection}
           onSelectionChange={setSelection}
+          range={range}
+          onRangeChange={setRange}
+          relative={relative}
+          onRelativeChange={setRelative}
         />
       );
     }
@@ -249,7 +324,7 @@ function Dashboard() {
 
   return (
     <div className="min-h-screen p-4 md:p-8 relative z-10 selection:bg-[#00ff9d] selection:text-black">
-      <Header onApplySource={load} />
+      <Header onApplySource={applySource} />
 
       <main className="max-w-7xl mx-auto space-y-8 relative z-10 font-mono">
         {content(state)}
