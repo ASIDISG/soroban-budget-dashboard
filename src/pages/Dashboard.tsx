@@ -23,6 +23,9 @@ import { clearRecentSources, forgetRecentSource, loadRecentSources, rememberRece
 import { useHistory } from '../useHistory';
 import type { FetchInfo, HistoryState } from '../useHistory';
 import type { MetricSeries } from '../components/MetricChart';
+import AxisModeSwitch from '../components/AxisModeSwitch';
+import { DEFAULT_AXIS_MODE, loadAxisModes, saveAxisModes } from '../axis';
+import type { AxisMode, AxisModes } from '../axis';
 
 // Defined once so the charts' props stay identical between renders (see MetricChart).
 const CPU_SERIES: MetricSeries[] = [{ key: 'cpu_instructions', name: 'CPU_INSTRUCTIONS', color: '#00ff9d' }];
@@ -46,6 +49,10 @@ const COMPARE_METRICS: { key: MetricKey; title: string; unit: string }[] = [
 // One color and one dash pattern per compared function (MAX_COMPARED of each), so lines differ without color.
 const COMPARE_COLORS = ['#00ff9d', '#ff0080', '#00b3ff', '#ffd400', '#b266ff'];
 const COMPARE_DASHES = [undefined, '8 4', '2 3', '12 3 2 3', '1 6'];
+// Each chart keeps its own axis choice. The total CPU chart and the comparison's share one.
+const TOTAL_CHART_IDS = ['cpu_instructions', 'bytes', 'entries'];
+const COMPARE_CHART_IDS: string[] = COMPARE_METRICS.map(m => m.key);
+const ALL_CHART_IDS = [...new Set([...TOTAL_CHART_IDS, ...COMPARE_CHART_IDS])];
 
 interface HistoryViewProps {
   history: SnapshotHistory;
@@ -60,11 +67,14 @@ interface HistoryViewProps {
   // Charts show percent change since the first visible snapshot instead of absolute values.
   relative: boolean;
   onRelativeChange: (relative: boolean) => void;
+  // The vertical axis the reader chose, by chart; a chart with no choice uses its default.
+  axisModes: AxisModes;
+  onAxisModesChange: (chartIds: string[], mode: AxisMode) => void;
   sourceKey: string;
 }
 
 // The loaded history, which has at least one snapshot.
-function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChange, range, onRangeChange, relative, onRelativeChange, sourceKey }: HistoryViewProps) {
+function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChange, range, onRangeChange, relative, onRelativeChange, axisModes, onAxisModesChange, sourceKey }: HistoryViewProps) {
   const { snapshots } = history;
   // A range from another history may not fit this one.
   const visibleRange = useMemo<IndexRange>(
@@ -120,6 +130,12 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
   const toggleCompared = (name: string) =>
     onSelectionChange(selection.includes(name) ? selection.filter(n => n !== name) : [...selection, name].slice(0, MAX_COMPARED));
   const tableResetKey = useMemo(() => ({ history, selection }), [history, selection]);
+  // Stable, so the memoized charts do not re-render for unrelated state (D15).
+  const changeAxisMode = useCallback((chartId: string, mode: AxisMode) => onAxisModesChange([chartId], mode), [onAxisModesChange]);
+  // A range of the history fits its values unless the reader chose otherwise.
+  const shownModes = (selectedFunction === null ? COMPARE_CHART_IDS : TOTAL_CHART_IDS)
+    .map(id => axisModes[id] ?? (zoomed ? 'fit' : DEFAULT_AXIS_MODE));
+  const sharedAxisMode = shownModes.every(mode => mode === shownModes[0]) ? shownModes[0] : null;
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-4 duration-700 ease-out fill-mode-both">
@@ -222,7 +238,7 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
           <p className="px-6 pt-6 text-[10px] text-[#00ff9d]/60 uppercase">The by-function view shows absolute values only.</p>
         ) : (
           <>
-            <div className="px-6 pt-6 flex items-center gap-3" role="group" aria-label="Chart values">
+            <div className="px-6 pt-6 flex flex-wrap items-center gap-3" role="group" aria-label="Chart values">
               <span className="text-xs text-[#00ff9d] font-bold uppercase tracking-widest">VALUES:</span>
               {[{ value: false, label: 'Absolute' }, { value: true, label: '% change' }].map(option => (
                 <button
@@ -235,6 +251,12 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
                   {option.label}
                 </button>
               ))}
+              {!relative && (
+                <div className="ml-auto flex flex-wrap items-center justify-end gap-3">
+                  <span className="text-xs text-[#00ff9d] font-bold uppercase tracking-widest">Vertical axis, all charts:</span>
+                  <AxisModeSwitch label="Vertical axis for all charts" value={sharedAxisMode} onChange={mode => onAxisModesChange(ALL_CHART_IDS, mode)} />
+                </div>
+              )}
             </div>
             {relative && (
               <p className="px-6 pt-2 text-[10px] text-[#00ff9d]/60 uppercase">
@@ -249,7 +271,7 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
         {selectedFunction === null ? (
           comparison.map(c => (
             <ErrorBoundary key={c.key} level="section" sectionName={`${c.title} chart`} resetKey={history}>
-              <MetricChart title={c.title} unit={c.unit} data={c.data} series={c.series} bases={c.bases} fitAxis={zoomed} />
+              <MetricChart title={c.title} unit={c.unit} data={c.data} series={c.series} bases={c.bases} fitAxis={zoomed} chartId={c.key} mode={axisModes[c.key]} onModeChange={changeAxisMode} />
             </ErrorBoundary>
           ))
         ) : stacked ? (
@@ -268,6 +290,9 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
               series={CPU_SERIES}
               bases={bases}
               fitAxis={zoomed}
+              chartId="cpu_instructions"
+              mode={axisModes.cpu_instructions}
+              onModeChange={changeAxisMode}
             />
             </ErrorBoundary>
             <ErrorBoundary level="section" sectionName="Ledger bytes chart" resetKey={history}>
@@ -278,6 +303,9 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
               series={BYTES_SERIES}
               bases={bases}
               fitAxis={zoomed}
+              chartId="bytes"
+              mode={axisModes.bytes}
+              onModeChange={changeAxisMode}
             />
             </ErrorBoundary>
             <ErrorBoundary level="section" sectionName="Footprint entries chart" resetKey={history}>
@@ -288,6 +316,9 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
               series={ENTRIES_SERIES}
               bases={bases}
               fitAxis={zoomed}
+              chartId="entries"
+              mode={axisModes.entries}
+              onModeChange={changeAxisMode}
             />
             </ErrorBoundary>
           </>
@@ -318,6 +349,14 @@ function Dashboard() {
   const [range, setRange] = useState<IndexRange | null>(null);
   // Kept across functions and sources.
   const [relative, setRelative] = useState(false);
+  const [axisModes, setAxisModes] = useState<AxisModes>(loadAxisModes);
+  const changeAxisModes = useCallback((chartIds: string[], mode: AxisMode) => {
+    setAxisModes(current => {
+      const next = { ...current, ...Object.fromEntries(chartIds.map(id => [id, mode])) };
+      saveAxisModes(next);
+      return next;
+    });
+  }, []);
 
   // Loading a source, or the same one again, shows the whole history.
   const applySource = useCallback((next: string) => { setRange(null); load(next); }, [load]);
@@ -351,6 +390,8 @@ function Dashboard() {
           onRangeChange={setRange}
           relative={relative}
           onRelativeChange={setRelative}
+          axisModes={axisModes}
+          onAxisModesChange={changeAxisModes}
         />
       );
     }

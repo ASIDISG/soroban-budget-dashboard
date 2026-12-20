@@ -1,6 +1,9 @@
 import { memo } from 'react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ReferenceLine } from 'recharts';
 import type { RelativeBase, SeriesRow } from '../metrics';
+import { computeAxis, DEFAULT_AXIS_MODE, hasExtremeValue, logUseful } from '../axis';
+import type { AxisMode } from '../axis';
+import AxisModeSwitch from './AxisModeSwitch';
 
 export interface MetricSeries {
   key: string;
@@ -18,7 +21,12 @@ interface MetricChartProps {
   // Set in the relative view: data holds percent change, measured from each series' base.
   bases?: Record<string, RelativeBase>;
   // Fit the vertical axis to the data instead of starting it at 0, for a section of the history.
+  // It is the default only: a `mode` the reader chose wins. Neither applies to the relative view.
   fitAxis?: boolean;
+  mode?: AxisMode;
+  // Identifies the chart to `onModeChange`, which stays the same function between renders (D15).
+  chartId: string;
+  onModeChange: (chartId: string, mode: AxisMode) => void;
 }
 
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
@@ -42,7 +50,7 @@ function textAlternative(data: SeriesRow[], s: MetricSeries, unit: string, bases
   return `${s.name}: ${(first[s.key] as number).toLocaleString()} ${unit} at ${first.commit}, ${(last[s.key] as number).toLocaleString()} ${unit} at ${last.commit}.`;
 }
 
-function MetricChart({ title, unit, data, series, bases, fitAxis }: MetricChartProps) {
+function MetricChart({ title, unit, data, series, bases, fitAxis, mode, chartId, onModeChange }: MetricChartProps) {
   const relative = bases !== undefined;
   const reported = relative
     ? series.some(s => bases[s.key]?.status !== 'unreported')
@@ -56,15 +64,49 @@ function MetricChart({ title, unit, data, series, bases, fitAxis }: MetricChartP
         return [];
       })
     : [];
+  const values = relative
+    ? []
+    : data.flatMap(point => series.map(s => (typeof point[s.key] === 'number' ? (point[s.key] as number) : null)));
+  const canLog = logUseful(values);
+  const fallback: AxisMode = fitAxis ? 'fit' : DEFAULT_AXIS_MODE;
+  // A Log choice falls back to the default where the values span less than a factor of ten.
+  const effectiveMode = mode === undefined || (mode === 'log' && !canLog) ? fallback : mode;
+  // Null in the relative view, which keeps its own axis.
+  const axis = computeAxis(values, effectiveMode);
 
   return (
     <section className="p-6 bg-black/40 border-t border-[#00ff9d]/20" aria-label={title}>
-      <h3 className="text-sm font-bold text-[#00ff9d] uppercase tracking-widest mb-4">
-        {title}{' '}
-        <span className="text-[#00ff9d]/60 font-normal">
-          ({relative ? `% change since ${data[0]?.commit ?? 'the first snapshot'}` : unit})
-        </span>
-      </h3>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <h3 className="text-sm font-bold text-[#00ff9d] uppercase tracking-widest">
+          {title}{' '}
+          <span className="text-[#00ff9d]/60 font-normal">
+            ({relative ? `% change since ${data[0]?.commit ?? 'the first snapshot'}` : unit})
+          </span>
+        </h3>
+        {axis && (
+          <AxisModeSwitch
+            label={`${title} axis`}
+            value={effectiveMode}
+            onChange={next => onModeChange(chartId, next)}
+            logDisabledReason={canLog ? undefined : 'Log needs values that span at least a factor of ten.'}
+          />
+        )}
+      </div>
+      {axis && effectiveMode === 'fit' && axis.domain[0] > 0 && (
+        <p className="text-xs text-[#00ff9d]/80 mb-2">
+          Axis starts at {compact.format(axis.domain[0])} {unit}, not at zero: differences look larger than they are.
+        </p>
+      )}
+      {axis && effectiveMode === 'log' && (
+        <p className="text-xs text-[#00ff9d]/80 mb-2">
+          Log scale: each gridline is ten times the one below.{values.includes(0) && ' Zeros are drawn on the bottom line at 0.'}
+        </p>
+      )}
+      {axis && effectiveMode !== 'log' && canLog && hasExtremeValue(values) && (
+        <p className="text-xs text-[#00ff9d]/80 mb-2">
+          One value is far above the others and flattens them. Choose Log to read the rest; no value is hidden.
+        </p>
+      )}
       {reported ? (
         <>
           <div className="h-[300px] w-full">
@@ -87,7 +129,10 @@ function MetricChart({ title, unit, data, series, bases, fitAxis }: MetricChartP
                   tickLine={false}
                   tickMargin={12}
                   allowDecimals={relative}
-                  domain={fitAxis || relative ? ['auto', 'auto'] : undefined}
+                  scale={axis && effectiveMode === 'log' ? 'symlog' : 'linear'}
+                  domain={axis ? axis.domain : ['auto', 'auto']}
+                  ticks={axis?.ticks}
+                  interval={axis ? 0 : 'preserveEnd'}
                   label={{ value: axisUnit, angle: -90, position: 'insideLeft', fill: '#00ff9d', fontSize: 10, fontFamily: 'monospace' }}
                 />
                 <Tooltip
