@@ -24,6 +24,24 @@ export interface CapTrend {
   commitsToWarning: number;
 }
 
+// The straight-line estimate behind a cap alert, built from the numbers the alert states.
+// The line starts at the latest share and rises at the fitted slope, so it meets
+// CAP_WARNING_PCT where commitsToWarning says (before rounding up).
+export interface CapProjection {
+  // The measured shares, oldest first: the trend's own `recent`.
+  measured: number[];
+  slope: number;
+  // Commits after the latest measurement at which the line reaches CAP_WARNING_PCT,
+  // unrounded; null when the latest share is already there.
+  commitsToLimit: number | null;
+}
+
+export function capProjection(trend: CapTrend): CapProjection {
+  const latest = trend.recent[trend.recent.length - 1];
+  const commitsToLimit = trend.commitsToWarning === 0 ? null : (CAP_WARNING_PCT - latest) / trend.slope;
+  return { measured: trend.recent, slope: trend.slope, commitsToLimit };
+}
+
 // A metric rose in each of the function's last CREEP_RISES measurements and by at least
 // CREEP_TOTAL_PCT in total.
 export interface CreepTrend {
