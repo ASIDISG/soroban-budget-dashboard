@@ -216,6 +216,118 @@ describe('Dashboard App UI Component', () => {
     expect(screen.queryByText(/MEMORY_BYTES/)).not.toBeInTheDocument();
   });
 
+  describe('vertical axis switch', () => {
+    beforeEach(() => {
+      localStorage.clear();
+      fetchHistory.mockResolvedValue({
+        snapshots: [snapshot('aaaaaaa', [fn('mint', 100)]), snapshot('bbbbbbb', [fn('mint', 40_000_000)])],
+      });
+    });
+
+    const axisGroup = (chart: string) => screen.getByRole('group', { name: `${chart} axis` });
+
+    it('starts at zero on every chart and changes one chart at a time', async () => {
+      // A 1% change, far from zero.
+      fetchHistory.mockResolvedValue({
+        snapshots: [snapshot('aaaaaaa', [fn('mint', 1_000_000)]), snapshot('bbbbbbb', [fn('mint', 1_010_000)])],
+      });
+      render(<App />);
+      await screen.findByRole('region', { name: 'CPU instructions' });
+
+      expect(within(axisGroup('CPU instructions')).getByLabelText('From zero')).toBeChecked();
+      expect(within(axisGroup('Ledger bytes')).getByLabelText('From zero')).toBeChecked();
+
+      fireEvent.click(within(axisGroup('CPU instructions')).getByLabelText('Fit data'));
+
+      expect(within(axisGroup('CPU instructions')).getByLabelText('Fit data')).toBeChecked();
+      expect(within(axisGroup('Ledger bytes')).getByLabelText('From zero')).toBeChecked();
+      expect(screen.getByRole('region', { name: 'CPU instructions' })).toHaveTextContent(/Axis starts at .*not at zero/);
+      // The all-charts switch shows no choice while the charts differ.
+      const all = screen.getByRole('group', { name: 'Vertical axis for all charts' });
+      expect(within(all).queryByRole('radio', { checked: true })).not.toBeInTheDocument();
+    });
+
+    it('sets all charts at once and remembers the choice in this browser', async () => {
+      const { unmount } = render(<App />);
+      await screen.findByRole('region', { name: 'CPU instructions' });
+
+      fireEvent.click(within(screen.getByRole('group', { name: 'Vertical axis for all charts' })).getByLabelText('Log'));
+
+      expect(within(axisGroup('CPU instructions')).getByLabelText('Log')).toBeChecked();
+      expect(screen.getByRole('region', { name: 'CPU instructions' })).toHaveTextContent(/Log scale: each gridline is ten times/);
+
+      unmount();
+      render(<App />);
+      await screen.findByRole('region', { name: 'CPU instructions' });
+      expect(within(axisGroup('CPU instructions')).getByLabelText('Log')).toBeChecked();
+    });
+
+    it('disables Log where the values span less than a factor of ten', async () => {
+      localStorage.setItem('budgetgate.axisModes', JSON.stringify({ bytes: 'log' }));
+      render(<App />);
+      await screen.findByRole('region', { name: 'Ledger bytes' });
+
+      // Every byte count is 0, so a saved Log choice shows the default instead.
+      expect(within(axisGroup('Ledger bytes')).getByLabelText('Log')).toBeDisabled();
+      expect(within(axisGroup('Ledger bytes')).getByLabelText('From zero')).toBeChecked();
+      expect(within(axisGroup('CPU instructions')).getByLabelText('Log')).toBeEnabled();
+    });
+
+    it('fits a selected range by default, and keeps an explicit choice over that', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: [100, 200, 250, 100].map((cpu, i) => snapshot('abcd'[i].repeat(7), [fn('mint', cpu)])),
+      });
+      drawCharts.drawn = true;
+      try {
+        render(<App />);
+        await screen.findByRole('region', { name: 'CPU instructions' });
+        const checked = () => within(axisGroup('CPU instructions')).getByRole('radio', { checked: true });
+        expect(checked()).toHaveAccessibleName('From zero');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Select snapshots 2 to 3' }));
+        expect(checked()).toHaveAccessibleName('Fit data');
+
+        fireEvent.click(within(axisGroup('CPU instructions')).getByLabelText('From zero'));
+        expect(checked()).toHaveAccessibleName('From zero');
+      } finally {
+        drawCharts.drawn = false;
+      }
+    });
+
+    it('offers no axis choice in the percent change view', async () => {
+      render(<App />);
+      await screen.findByRole('region', { name: 'CPU instructions' });
+
+      fireEvent.click(screen.getByRole('button', { name: '% change' }));
+
+      expect(screen.queryByRole('group', { name: /axis/i })).not.toBeInTheDocument();
+    });
+
+    it('gives each compared metric its own switch, and the all-charts switch reaches them', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: [snapshot('aaaaaaa', [fn('mint', 100), fn('burn', 5)]), snapshot('bbbbbbb', [fn('mint', 4000), fn('burn', 7)])],
+      });
+      render(<App />);
+      await screen.findByRole('region', { name: 'CPU instructions' });
+      fireEvent.click(screen.getByRole('checkbox', { name: 'mint' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'burn' }));
+
+      fireEvent.click(within(screen.getByRole('group', { name: 'Vertical axis for all charts' })).getByLabelText('Fit data'));
+
+      expect(within(axisGroup('CPU instructions')).getByLabelText('Fit data')).toBeChecked();
+      expect(within(axisGroup('Read bytes')).getByLabelText('Fit data')).toBeChecked();
+    });
+
+    it('points to Log when one value flattens the others', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: ['a', 'b', 'c', 'd'].map((c, i) => snapshot(c.repeat(7), [fn('mint', i === 3 ? 40_000_000 : 100 + i)])),
+      });
+      render(<App />);
+
+      expect(await screen.findByRole('region', { name: 'CPU instructions' })).toHaveTextContent(/Choose Log to read the rest/);
+    });
+  });
+
   it.each([
     { name: 'flags a CPU increase above 10% between the last two snapshots', cpu: 111, status: 'Regression Detected' },
     { name: 'stays clear for a CPU increase of 10% or less', cpu: 110, status: 'Clear' },
@@ -231,6 +343,36 @@ describe('Dashboard App UI Component', () => {
     render(<App />);
 
     expect(await screen.findByText(status)).toBeInTheDocument();
+  });
+
+  it('flags non-CPU regressions such as write_bytes tripling and lists affected functions and metrics', async () => {
+    const history: SnapshotHistory = {
+      snapshots: [
+        snapshot('aaaaaaa', [{ ...fn('mint', 100), write_bytes: 100 }]),
+        snapshot('bbbbbbb', [{ ...fn('mint', 100), write_bytes: 300 }]),
+      ],
+    };
+    fetchHistory.mockResolvedValue(history);
+
+    render(<App />);
+
+    expect(await screen.findByText('Regression Detected')).toBeInTheDocument();
+    expect(screen.getByText('1 function: Write bytes')).toBeInTheDocument();
+  });
+
+  it('flags a rise from zero on any metric', async () => {
+    const history: SnapshotHistory = {
+      snapshots: [
+        snapshot('aaaaaaa', [{ ...fn('mint', 100), write_bytes: 0 }]),
+        snapshot('bbbbbbb', [{ ...fn('mint', 100), write_bytes: 50 }]),
+      ],
+    };
+    fetchHistory.mockResolvedValue(history);
+
+    render(<App />);
+
+    expect(await screen.findByText('Regression Detected')).toBeInTheDocument();
+    expect(screen.getByText('1 function: Write bytes')).toBeInTheDocument();
   });
 
   describe('refresh and fetch time', () => {
@@ -1051,6 +1193,212 @@ describe('Dashboard App UI Component', () => {
 
       const changes = await screen.findByRole('region', { name: 'Function changes' });
       expect(within(changes).getByText('No functions were added or removed across the recorded commits.')).toBeInTheDocument();
+    });
+  });
+
+  describe('chosen commit across charts, tables and details', () => {
+    const history = (): SnapshotHistory => ({
+      snapshots: [
+        snapshot('aaaaaaa1111', [fn('mint', 100), fn('burn', 50)]),
+        { ...snapshot('bbbbbbb2222', [fn('mint', 150), fn('burn', 50)]), network: '' },
+        snapshot('ccccccc3333', [fn('mint', 120)]),
+      ],
+    });
+
+    async function openMintHistory() {
+      fetchHistory.mockResolvedValue(history());
+      render(<App />);
+      const functions = await screen.findByRole('region', { name: 'Functions' });
+      fireEvent.click(within(functions).getByRole('button', { name: 'Show history of mint' }));
+      return screen.getByRole('region', { name: 'History of mint' });
+    }
+
+    it('opens a snapshot from its history row, marks the row and lists every function', async () => {
+      const table = await openMintHistory();
+      const opener = within(table).getByRole('button', { name: 'Open details of commit bbbbbbb' });
+      opener.focus();
+      fireEvent.click(opener);
+
+      const panel = screen.getByRole('dialog', { name: /Snapshot bbbbbbb/ });
+      expect(panel).toHaveTextContent('2 of 3');
+      expect(panel).toHaveTextContent('bbbbbbb2222');
+      // A missing network is shown as not recorded, never left blank.
+      expect(within(panel).getByText('Network').nextElementSibling).toHaveTextContent('not recorded');
+      const mint = within(panel).getByRole('row', { name: /mint/ });
+      expect(mint).toHaveTextContent('150+50%');
+      expect(within(panel).getByRole('row', { name: /burn/ })).toHaveTextContent('50±0%');
+      // Values the snapshot does not report are not shown as 0.
+      expect(mint).toHaveTextContent('not reported');
+      expect(screen.getByRole('heading', { name: /Snapshot bbbbbbb/ })).toHaveFocus();
+
+      const marked = within(table).getAllByRole('row').find(r => r.getAttribute('aria-current') === 'true');
+      expect(marked).toHaveTextContent('bbbbbbb');
+    });
+
+    it('moves through the history with previous and next', async () => {
+      const table = await openMintHistory();
+      fireEvent.click(within(table).getByRole('button', { name: 'Open details of commit ccccccc' }));
+      expect(screen.getByRole('button', { name: 'Next snapshot' })).toBeDisabled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Previous snapshot' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Previous snapshot' }));
+      const panel = screen.getByRole('dialog', { name: /Snapshot aaaaaaa/ });
+      expect(panel).toHaveTextContent('1 of 3');
+      expect(screen.getByRole('button', { name: 'Previous snapshot' })).toBeDisabled();
+      // The table follows the chosen commit.
+      const marked = within(table).getAllByRole('row').find(r => r.getAttribute('aria-current') === 'true');
+      expect(marked).toHaveTextContent('aaaaaaa');
+    });
+
+    it('closes with Escape, releases the commit and returns focus to the opener', async () => {
+      const table = await openMintHistory();
+      const opener = within(table).getByRole('button', { name: 'Open details of commit aaaaaaa' });
+      opener.focus();
+      fireEvent.click(opener);
+
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(opener).toHaveFocus();
+      expect(within(table).getAllByRole('row').some(r => r.hasAttribute('aria-current'))).toBe(false);
+    });
+
+    it('opens the latest snapshot without a mouse and returns focus to the charts when there was no opener', async () => {
+      fetchHistory.mockResolvedValue(history());
+      render(<App />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Snapshot details' }));
+      expect(screen.getByRole('dialog', { name: /Snapshot ccccccc/ })).toHaveTextContent('3 of 3');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Close snapshot details' }));
+      // fireEvent.click does not move focus, so nothing was focused when the panel opened.
+      expect(screen.getByLabelText('Charts')).toHaveFocus();
+    });
+
+    it('announces the chosen commit once with its main values', async () => {
+      fetchHistory.mockResolvedValue(history());
+      render(<App />);
+      const status = await screen.findByRole('status', { name: 'Selected commit' });
+      expect(status).toBeEmptyDOMElement();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Snapshot details' }));
+      expect(status).toHaveTextContent(
+        'Commit ccccccc selected. CPU instructions 120; read bytes 0; write bytes 0; all entries not reported; read-write entries not reported.'
+      );
+    });
+
+    it('opens a commit while comparing functions and leaves their values to the details panel', async () => {
+      fetchHistory.mockResolvedValue(history());
+      render(<App />);
+      fireEvent.click(await screen.findByRole('checkbox', { name: 'mint' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'burn' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Snapshot details' }));
+
+      // A single total would misstate a comparison, so only the commit is read out.
+      expect(screen.getByRole('status', { name: 'Selected commit' })).toHaveTextContent(/^Commit ccccccc selected\.$/);
+      const panel = screen.getByRole('dialog', { name: /Snapshot ccccccc/ });
+      expect(within(panel).getByRole('row', { name: /mint/ })).toHaveTextContent('120');
+    });
+
+    it('re-renders each chart once when a commit is chosen or released, and not for the table marks', async () => {
+      await openMintHistory();
+      const before = chartRender.mock.calls.length;
+      fireEvent.click(screen.getByRole('button', { name: 'Open details of commit aaaaaaa' }));
+      // Two charts are drawn: these schema 1.0 snapshots report no entries, so that chart is left out.
+      expect(chartRender).toHaveBeenCalledTimes(before + 2);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Close snapshot details' }));
+      expect(chartRender).toHaveBeenCalledTimes(before + 4);
+    });
+  });
+
+  describe('network filter', () => {
+    const mixedHistory: SnapshotHistory = {
+      snapshots: [
+        { ...snapshot('t111111', [fn('mint', 100)]), network: 'testnet', generated_at: '2026-08-01T12:00:00Z' },
+        { ...snapshot('t222222', [fn('mint', 110), fn('onlyTestnet', 50)]), network: 'testnet', generated_at: '2026-08-02T12:00:00Z' },
+        { ...snapshot('m111111', [fn('mint', 200), fn('onlyMainnet', 300)]), network: 'mainnet', generated_at: '2026-08-03T12:00:00Z' },
+      ],
+    };
+
+    it('hides the network filter when only one network is present', async () => {
+      fetchHistory.mockResolvedValue({ snapshots: [snapshot('abc1234', [fn('mint', 100)])] });
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      expect(screen.queryByLabelText(/^NETWORK:/i)).not.toBeInTheDocument();
+    });
+
+    it('selects the newest network first, states omitted snapshots, and explains single-snapshot networks', async () => {
+      fetchHistory.mockResolvedValue(mixedHistory);
+      render(<App />);
+
+      const networkSelect = await screen.findByLabelText(/^NETWORK:/i);
+      expect(networkSelect).toHaveValue('mainnet');
+      expect(screen.getByText(/2 snapshots on other networks hidden/i)).toBeInTheDocument();
+      expect(screen.getByText('Needs two snapshots to compare.')).toBeInTheDocument();
+      expect(screen.getByText('SYS.LATEST_COMMIT').parentElement?.parentElement).toHaveTextContent('m111111');
+      expect(screen.getByRole('option', { name: /testnet \(2 snapshots, last/i })).toBeInTheDocument();
+      expect(screen.getByRole('option', { name: /mainnet \(1 snapshot, last/i })).toBeInTheDocument();
+
+      fireEvent.change(networkSelect, { target: { value: 'testnet' } });
+      expect(networkSelect).toHaveValue('testnet');
+      expect(screen.getByText(/1 snapshot on other networks hidden/i)).toBeInTheDocument();
+      expect(screen.getByText('SYS.LATEST_COMMIT').parentElement?.parentElement).toHaveTextContent('t222222');
+      expect(screen.queryByText('Needs two snapshots to compare.')).not.toBeInTheDocument();
+    });
+
+    it('does not treat a snapshot without a recorded network as another network', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: [
+          { ...snapshot('a111111', [fn('mint', 100)]), network: 'testnet' },
+          { ...snapshot('b222222', [fn('mint', 110)]), network: '' },
+        ],
+      });
+      render(<App />);
+      await screen.findByText('RESOURCE_TELEMETRY');
+      expect(screen.queryByLabelText(/^NETWORK:/i)).not.toBeInTheDocument();
+    });
+
+    it('hides snapshots without a recorded network once two networks are present', async () => {
+      fetchHistory.mockResolvedValue({ snapshots: [...mixedHistory.snapshots, { ...snapshot('u333333', [fn('mint', 1)]), network: '' }] });
+      render(<App />);
+      const networkSelect = await screen.findByLabelText(/^NETWORK:/i);
+      expect(networkSelect).toHaveValue('mainnet');
+      expect(screen.queryByRole('option', { name: /unknown/i })).not.toBeInTheDocument();
+      expect(screen.getByText(/3 snapshots on other networks hidden/i)).toBeInTheDocument();
+    });
+
+    it('handles a selected function that does not exist on the chosen network', async () => {
+      fetchHistory.mockResolvedValue(mixedHistory);
+      render(<App />);
+
+      const networkSelect = await screen.findByLabelText(/^NETWORK:/i);
+      fireEvent.change(networkSelect, { target: { value: 'testnet' } });
+      fireEvent.click(screen.getByRole('checkbox', { name: 'onlyTestnet' }));
+      expect(screen.getByRole('region', { name: 'History of onlyTestnet' })).toBeInTheDocument();
+
+      fireEvent.change(networkSelect, { target: { value: 'mainnet' } });
+      expect(screen.getByText(/Function "onlyTestnet" is not present on mainnet; showing all functions\./i)).toBeInTheDocument();
+      expect(screen.queryByRole('checkbox', { name: 'onlyTestnet' })).not.toBeInTheDocument();
+      expect(screen.getByRole('region', { name: 'Functions' })).toBeInTheDocument();
+    });
+
+    it('keeps the selected network on reload and resets it when opening a new source', async () => {
+      fetchHistory.mockResolvedValue(mixedHistory);
+      render(<App />);
+
+      const networkSelect = await screen.findByLabelText(/^NETWORK:/i);
+      fireEvent.change(networkSelect, { target: { value: 'testnet' } });
+      expect(networkSelect).toHaveValue('testnet');
+
+      // Reloading the same source keeps testnet selected.
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh Data' }));
+      await screen.findByText('RESOURCE_TELEMETRY');
+      expect(screen.getByLabelText(/^NETWORK:/i)).toHaveValue('testnet');
+
+      // Opening a new source resets to the newest snapshot's network (mainnet).
+      fireEvent.change(screen.getByPlaceholderText('DATASOURCE_URL'), { target: { value: 'https://example.test/other.json' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh Data' }));
+      await screen.findByText('RESOURCE_TELEMETRY');
+      expect(screen.getByLabelText(/^NETWORK:/i)).toHaveValue('mainnet');
     });
   });
 });

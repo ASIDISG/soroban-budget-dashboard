@@ -2,17 +2,9 @@ import { memo, useEffect, useState } from 'react';
 import { TrendingUp, CheckCircle2 } from 'lucide-react';
 import { CAP_HORIZON_COMMITS, CAP_WARNING_PCT, CAP_WINDOW, CREEP_RISES, CREEP_TOTAL_PCT } from '../trends';
 import type { CapTrend, CreepTrend, Trend } from '../trends';
-import type { MetricKey } from '../metrics';
+import { METRIC_LABELS } from '../metrics';
 import { alertId, alertValue, canStoreMutes, loadMutes, muteStatus, saveMutes } from '../mutedAlerts';
 import type { MuteMode, Mutes } from '../mutedAlerts';
-
-const METRIC_LABELS: Record<MetricKey, string> = {
-  cpu_instructions: 'CPU instructions',
-  read_bytes: 'Read bytes',
-  write_bytes: 'Write bytes',
-  read_entries: 'All entries',
-  write_entries: 'Read-write entries',
-};
 
 const integer = new Intl.NumberFormat('en-US');
 const oneDecimal = (n: number) => String(Math.round(n * 10) / 10);
