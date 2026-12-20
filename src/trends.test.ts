@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Snapshot, SnapshotFunction } from './api';
-import { capRuleApplies, findTrends, slope } from './trends';
+import { CAP_WARNING_PCT, capProjection, capRuleApplies, findTrends, slope } from './trends';
 import type { CapTrend, CreepTrend } from './trends';
 
 function fn(name: string, overrides: Partial<SnapshotFunction> = {}): SnapshotFunction {
@@ -68,6 +68,30 @@ describe('cap projection', () => {
   it('reports the recent shares and the slope', () => {
     expect(capTrends(caps(22, 27, 31, 36, 41))[0]).toMatchObject({ name: 'bump', recent: [22, 27, 31, 36, 41] });
     expect(capTrends(caps(22, 27, 31, 36, 41))[0].slope).toBeCloseTo(4.7, 5);
+  });
+});
+
+describe('capProjection', () => {
+  it('starts at the latest share and reaches the limit where the alert says', () => {
+    const trend = findTrends(caps(22, 27, 31, 36, 41))[0] as CapTrend;
+    const p = capProjection(trend);
+    expect(p.measured).toBe(trend.recent);
+    expect(p.slope).toBe(trend.slope);
+    expect(41 + p.slope * (p.commitsToLimit as number)).toBeCloseTo(CAP_WARNING_PCT, 10);
+    expect(Math.ceil(p.commitsToLimit as number)).toBe(trend.commitsToWarning);
+    expect(p.commitsToLimit).toBeCloseTo(39 / 4.7, 10);
+  });
+
+  it('rounds up to the alert\'s commit count, also when the line reaches the limit exactly', () => {
+    const trend = findTrends(caps(60, 64, 68, 72, 76))[0] as CapTrend;
+    expect(capProjection(trend).commitsToLimit).toBeCloseTo(1, 10);
+    expect(trend.commitsToWarning).toBe(1);
+  });
+
+  it('has nothing to project when the share is already at the limit', () => {
+    const trend = findTrends(caps(70, 75, 78, 79, 81))[0] as CapTrend;
+    expect(trend.commitsToWarning).toBe(0);
+    expect(capProjection(trend).commitsToLimit).toBeNull();
   });
 });
 
