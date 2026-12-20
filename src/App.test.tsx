@@ -215,6 +215,118 @@ describe('Dashboard App UI Component', () => {
     expect(screen.queryByText(/MEMORY_BYTES/)).not.toBeInTheDocument();
   });
 
+  describe('vertical axis switch', () => {
+    beforeEach(() => {
+      localStorage.clear();
+      fetchHistory.mockResolvedValue({
+        snapshots: [snapshot('aaaaaaa', [fn('mint', 100)]), snapshot('bbbbbbb', [fn('mint', 40_000_000)])],
+      });
+    });
+
+    const axisGroup = (chart: string) => screen.getByRole('group', { name: `${chart} axis` });
+
+    it('starts at zero on every chart and changes one chart at a time', async () => {
+      // A 1% change, far from zero.
+      fetchHistory.mockResolvedValue({
+        snapshots: [snapshot('aaaaaaa', [fn('mint', 1_000_000)]), snapshot('bbbbbbb', [fn('mint', 1_010_000)])],
+      });
+      render(<App />);
+      await screen.findByRole('region', { name: 'CPU instructions' });
+
+      expect(within(axisGroup('CPU instructions')).getByLabelText('From zero')).toBeChecked();
+      expect(within(axisGroup('Ledger bytes')).getByLabelText('From zero')).toBeChecked();
+
+      fireEvent.click(within(axisGroup('CPU instructions')).getByLabelText('Fit data'));
+
+      expect(within(axisGroup('CPU instructions')).getByLabelText('Fit data')).toBeChecked();
+      expect(within(axisGroup('Ledger bytes')).getByLabelText('From zero')).toBeChecked();
+      expect(screen.getByRole('region', { name: 'CPU instructions' })).toHaveTextContent(/Axis starts at .*not at zero/);
+      // The all-charts switch shows no choice while the charts differ.
+      const all = screen.getByRole('group', { name: 'Vertical axis for all charts' });
+      expect(within(all).queryByRole('radio', { checked: true })).not.toBeInTheDocument();
+    });
+
+    it('sets all charts at once and remembers the choice in this browser', async () => {
+      const { unmount } = render(<App />);
+      await screen.findByRole('region', { name: 'CPU instructions' });
+
+      fireEvent.click(within(screen.getByRole('group', { name: 'Vertical axis for all charts' })).getByLabelText('Log'));
+
+      expect(within(axisGroup('CPU instructions')).getByLabelText('Log')).toBeChecked();
+      expect(screen.getByRole('region', { name: 'CPU instructions' })).toHaveTextContent(/Log scale: each gridline is ten times/);
+
+      unmount();
+      render(<App />);
+      await screen.findByRole('region', { name: 'CPU instructions' });
+      expect(within(axisGroup('CPU instructions')).getByLabelText('Log')).toBeChecked();
+    });
+
+    it('disables Log where the values span less than a factor of ten', async () => {
+      localStorage.setItem('budgetgate.axisModes', JSON.stringify({ bytes: 'log' }));
+      render(<App />);
+      await screen.findByRole('region', { name: 'Ledger bytes' });
+
+      // Every byte count is 0, so a saved Log choice shows the default instead.
+      expect(within(axisGroup('Ledger bytes')).getByLabelText('Log')).toBeDisabled();
+      expect(within(axisGroup('Ledger bytes')).getByLabelText('From zero')).toBeChecked();
+      expect(within(axisGroup('CPU instructions')).getByLabelText('Log')).toBeEnabled();
+    });
+
+    it('fits a selected range by default, and keeps an explicit choice over that', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: [100, 200, 250, 100].map((cpu, i) => snapshot('abcd'[i].repeat(7), [fn('mint', cpu)])),
+      });
+      drawCharts.drawn = true;
+      try {
+        render(<App />);
+        await screen.findByRole('region', { name: 'CPU instructions' });
+        const checked = () => within(axisGroup('CPU instructions')).getByRole('radio', { checked: true });
+        expect(checked()).toHaveAccessibleName('From zero');
+
+        fireEvent.click(screen.getByRole('button', { name: 'Select snapshots 2 to 3' }));
+        expect(checked()).toHaveAccessibleName('Fit data');
+
+        fireEvent.click(within(axisGroup('CPU instructions')).getByLabelText('From zero'));
+        expect(checked()).toHaveAccessibleName('From zero');
+      } finally {
+        drawCharts.drawn = false;
+      }
+    });
+
+    it('offers no axis choice in the percent change view', async () => {
+      render(<App />);
+      await screen.findByRole('region', { name: 'CPU instructions' });
+
+      fireEvent.click(screen.getByRole('button', { name: '% change' }));
+
+      expect(screen.queryByRole('group', { name: /axis/i })).not.toBeInTheDocument();
+    });
+
+    it('gives each compared metric its own switch, and the all-charts switch reaches them', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: [snapshot('aaaaaaa', [fn('mint', 100), fn('burn', 5)]), snapshot('bbbbbbb', [fn('mint', 4000), fn('burn', 7)])],
+      });
+      render(<App />);
+      await screen.findByRole('region', { name: 'CPU instructions' });
+      fireEvent.click(screen.getByRole('checkbox', { name: 'mint' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'burn' }));
+
+      fireEvent.click(within(screen.getByRole('group', { name: 'Vertical axis for all charts' })).getByLabelText('Fit data'));
+
+      expect(within(axisGroup('CPU instructions')).getByLabelText('Fit data')).toBeChecked();
+      expect(within(axisGroup('Read bytes')).getByLabelText('Fit data')).toBeChecked();
+    });
+
+    it('points to Log when one value flattens the others', async () => {
+      fetchHistory.mockResolvedValue({
+        snapshots: ['a', 'b', 'c', 'd'].map((c, i) => snapshot(c.repeat(7), [fn('mint', i === 3 ? 40_000_000 : 100 + i)])),
+      });
+      render(<App />);
+
+      expect(await screen.findByRole('region', { name: 'CPU instructions' })).toHaveTextContent(/Choose Log to read the rest/);
+    });
+  });
+
   it.each([
     { name: 'flags a CPU increase above 10% between the last two snapshots', cpu: 111, status: 'Regression Detected' },
     { name: 'stays clear for a CPU increase of 10% or less', cpu: 110, status: 'Clear' },
