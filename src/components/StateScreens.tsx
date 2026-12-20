@@ -1,5 +1,6 @@
 import { AlertTriangle, Clock, RefreshCw, Settings } from 'lucide-react';
 import type { RateLimitError } from '../api';
+import { Time } from './Time';
 
 export function LoadingScreen() {
   return (
@@ -17,7 +18,7 @@ export function RateLimitedScreen({ error }: { error: RateLimitError }) {
       <h2 className="text-xl font-bold mb-2 tracking-widest uppercase">RATE_LIMITED</h2>
       <p className="text-sm text-[#00ff9d]/80">{error.message}</p>
       <p className="text-sm text-[#00ff9d]/80 mt-2">
-        {error.retryAt ? `Try again after ${error.retryAt.toLocaleString()}.` : 'Try again later.'}
+        {error.retryAt ? <>Try again after <Time value={error.retryAt} />.</> : 'Try again later.'}
       </p>
     </div>
   );
