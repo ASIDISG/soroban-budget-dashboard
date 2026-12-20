@@ -1,8 +1,8 @@
-import { useState, useMemo, useCallback } from 'react';
-import { Zap, Clock, FlaskConical } from 'lucide-react';
+import { useState, useMemo, useCallback, useRef } from 'react';
+import { Zap, Clock, FlaskConical, ScanSearch } from 'lucide-react';
 import type { SnapshotHistory } from '../api';
-import { comparisonRows, functionHistory, functionKey, functionSummaries, hasCpuRegression, MAX_COMPARED, METRIC_KEYS, toChartPoints, toRelativePoints } from '../metrics';
-import type { MetricKey } from '../metrics';
+import { comparisonRows, functionHistory, functionKey, functionSummaries, hasCpuRegression, MAX_COMPARED, METRIC_KEYS, snapshotDetail, toChartPoints, toRelativePoints } from '../metrics';
+import type { ChartPoint, MetricKey } from '../metrics';
 import Header from '../components/Header';
 import ErrorBoundary from '../components/ErrorBoundary';
 import HistoryRange from '../components/HistoryRange';
@@ -10,7 +10,7 @@ import type { IndexRange } from '../components/HistoryRange';
 import MetricChart from '../components/MetricChart';
 import FunctionPicker from '../components/FunctionPicker';
 import StackedChart from '../components/StackedChart';
-import { FunctionHistoryTable, FunctionsTable } from '../components/FunctionTables';
+import { FunctionHistoryTable, FunctionsTable, SnapshotDetails } from '../components/FunctionTables';
 import { EmptyScreen, ErrorScreen, LoadingScreen, RateLimitedScreen } from '../components/StateScreens';
 import StatusCards from '../components/StatusCards';
 import TelemetryGuide from '../components/TelemetryGuide';
@@ -53,6 +53,16 @@ const COMPARE_DASHES = [undefined, '8 4', '2 3', '12 3 2 3', '1 6'];
 const TOTAL_CHART_IDS = ['cpu_instructions', 'bytes', 'entries'];
 const COMPARE_CHART_IDS: string[] = COMPARE_METRICS.map(m => m.key);
 const ALL_CHART_IDS = [...new Set([...TOTAL_CHART_IDS, ...COMPARE_CHART_IDS])];
+
+const announced = new Intl.NumberFormat('en-US');
+
+// Read once to screen readers when a commit is chosen; unknown values are said as such, never as 0.
+function announcement(point: ChartPoint): string {
+  const say = (value: number | null) => (value === null ? 'not reported' : announced.format(value));
+  return `Commit ${point.commit || 'not recorded'} selected. CPU instructions ${say(point.cpu_instructions)}; `
+    + `read bytes ${say(point.read_bytes)}; write bytes ${say(point.write_bytes)}; `
+    + `all entries ${say(point.read_entries)}; read-write entries ${say(point.write_entries)}.`;
+}
 
 interface HistoryViewProps {
   history: SnapshotHistory;
@@ -125,6 +135,49 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
   const capRuleUsable = useMemo(() => capRuleApplies(snapshots), [snapshots]);
   const hasRegression = useMemo(() => hasCpuRegression(snapshots), [snapshots]);
 
+  // Snapshot indexes into the whole history: the commit under the pointer on any chart, and the
+  // one chosen for comparison, which stays marked and opens its details until it is released.
+  // Each is kept with its history, so a newly loaded history starts with neither.
+  const [hovered, setHovered] = useState<{ history: SnapshotHistory; index: number } | null>(null);
+  const [pinned, setPinned] = useState<{ history: SnapshotHistory; index: number } | null>(null);
+  const hoveredIndex = hovered?.history === history ? hovered.index : null;
+  const pinnedIndex = pinned?.history === history ? pinned.index : null;
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const chartsRef = useRef<HTMLDivElement>(null);
+
+  // Stable while the history and range stay the same, so the charts' props do not change as the pointer moves.
+  const openSnapshot = useCallback((index: number) => {
+    setPinned(current => {
+      if (current?.history !== history && document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+        returnFocus.current = document.activeElement;
+      }
+      return { history, index };
+    });
+  }, [history]);
+  const closeSnapshot = useCallback(() => {
+    setPinned(null);
+    const opener = returnFocus.current;
+    returnFocus.current = null;
+    if (opener?.isConnected) opener.focus();
+    else chartsRef.current?.focus();
+  }, []);
+  // Charts count from the first visible snapshot.
+  const start = visibleRange.startIndex;
+  const hoverChart = useCallback(
+    (index: number | null) => setHovered(index === null ? null : { history, index: start + index }),
+    [history, start]
+  );
+  const pinChart = useCallback((index: number) => openSnapshot(start + index), [openSnapshot, start]);
+  const chartPinned = pinnedIndex !== null && pinnedIndex >= start && pinnedIndex <= visibleRange.endIndex ? pinnedIndex - start : null;
+  const pinnedDetail = useMemo(
+    () => (pinnedIndex !== null ? snapshotDetail(snapshots, pinnedIndex) : null),
+    [snapshots, pinnedIndex]
+  );
+  // Compared functions are listed in the details panel; one function or the total is read out here.
+  const pinnedPoint = pinnedIndex !== null && selectedFunction !== null
+    ? toChartPoints([snapshots[pinnedIndex]], selectedFunction)[0]
+    : null;
+
   const onSelect = useCallback((name: string) => onSelectionChange(name === 'all' ? [] : [name]), [onSelectionChange]);
   const showAllFunctions = useCallback(() => onSelectionChange([]), [onSelectionChange]);
   const toggleCompared = (name: string) =>
@@ -193,6 +246,14 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
             </p>
           </div>
 
+          <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => openSnapshot(snapshots.length - 1)}
+            className="glass-button px-3 py-2 flex items-center gap-2 text-xs whitespace-nowrap"
+          >
+            <ScanSearch className="w-4 h-4" /> Snapshot details
+          </button>
           <FunctionPicker
             summaries={summaries}
             selection={selection}
@@ -200,6 +261,7 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
             onToggle={toggleCompared}
             onSelectAll={showAllFunctions}
           />
+          </div>
         </div>
 
         {allFunctions.length > 1 && (
@@ -268,16 +330,20 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
 
         {snapshots.length > 1 && <HistoryRange data={panorama} range={visibleRange} onChange={onRangeChange} />}
 
+        <div ref={chartsRef} tabIndex={-1} aria-label="Charts" className="outline-none">
+        <p className="px-6 pt-4 text-[10px] text-[#00ff9d]/50 uppercase">
+          Point at a commit to see it on every chart. Select it to keep it marked and open its details.
+        </p>
         {selectedFunction === null ? (
           comparison.map(c => (
             <ErrorBoundary key={c.key} level="section" sectionName={`${c.title} chart`} resetKey={history}>
-              <MetricChart title={c.title} unit={c.unit} data={c.data} series={c.series} bases={c.bases} fitAxis={zoomed} chartId={c.key} mode={axisModes[c.key]} onModeChange={changeAxisMode} />
+              <MetricChart title={c.title} unit={c.unit} data={c.data} series={c.series} bases={c.bases} fitAxis={zoomed} pinnedIndex={chartPinned} onHover={hoverChart} onPin={pinChart} chartId={c.key} mode={axisModes[c.key]} onModeChange={changeAxisMode} />
             </ErrorBoundary>
           ))
         ) : stacked ? (
           COMPARE_METRICS.map(m => (
             <ErrorBoundary key={m.key} level="section" sectionName={`${m.title} chart`} resetKey={history}>
-              <StackedChart title={m.title} unit={m.unit} metric={m.key} snapshots={visibleSnapshots} />
+              <StackedChart title={m.title} unit={m.unit} metric={m.key} snapshots={visibleSnapshots} pinnedIndex={chartPinned} onHover={hoverChart} onPin={pinChart} />
             </ErrorBoundary>
           ))
         ) : (
@@ -290,6 +356,9 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
               series={CPU_SERIES}
               bases={bases}
               fitAxis={zoomed}
+              pinnedIndex={chartPinned}
+              onHover={hoverChart}
+              onPin={pinChart}
               chartId="cpu_instructions"
               mode={axisModes.cpu_instructions}
               onModeChange={changeAxisMode}
@@ -303,6 +372,9 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
               series={BYTES_SERIES}
               bases={bases}
               fitAxis={zoomed}
+              pinnedIndex={chartPinned}
+              onHover={hoverChart}
+              onPin={pinChart}
               chartId="bytes"
               mode={axisModes.bytes}
               onModeChange={changeAxisMode}
@@ -316,12 +388,28 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
               series={ENTRIES_SERIES}
               bases={bases}
               fitAxis={zoomed}
+              pinnedIndex={chartPinned}
+              onHover={hoverChart}
+              onPin={pinChart}
               chartId="entries"
               mode={axisModes.entries}
               onModeChange={changeAxisMode}
             />
             </ErrorBoundary>
           </>
+        )}
+        </div>
+        <p role="status" aria-label="Selected commit" className="sr-only">
+          {pinnedPoint ? announcement(pinnedPoint) : pinnedDetail ? `Commit ${pinnedDetail.commit.substring(0, 7) || 'not recorded'} selected.` : ''}
+        </p>
+        {pinnedDetail && pinnedIndex !== null && (
+          <SnapshotDetails
+            detail={pinnedDetail}
+            index={pinnedIndex}
+            count={snapshots.length}
+            onMove={openSnapshot}
+            onClose={closeSnapshot}
+          />
         )}
         <ErrorBoundary
           level="section"
@@ -332,7 +420,15 @@ function HistoryView({ history, fetchInfo, isSample, selection, onSelectionChang
             <FunctionsTable summaries={summaries} onSelect={onSelect} sourceKey={sourceKey} />
           ) : (
             selectedHistories.map(h => (
-              <FunctionHistoryTable key={h.name} name={h.name} rows={h.rows} onBack={showAllFunctions} />
+              <FunctionHistoryTable
+                key={h.name}
+                name={h.name}
+                rows={h.rows}
+                onBack={showAllFunctions}
+                highlightedIndex={pinnedIndex ?? hoveredIndex}
+                pinnedIndex={pinnedIndex}
+                onOpen={openSnapshot}
+              />
             ))
           )}
         </ErrorBoundary>

@@ -1080,4 +1080,118 @@ describe('Dashboard App UI Component', () => {
       expect(within(changes).getByText('No functions were added or removed across the recorded commits.')).toBeInTheDocument();
     });
   });
+
+  describe('chosen commit across charts, tables and details', () => {
+    const history = (): SnapshotHistory => ({
+      snapshots: [
+        snapshot('aaaaaaa1111', [fn('mint', 100), fn('burn', 50)]),
+        { ...snapshot('bbbbbbb2222', [fn('mint', 150), fn('burn', 50)]), network: '' },
+        snapshot('ccccccc3333', [fn('mint', 120)]),
+      ],
+    });
+
+    async function openMintHistory() {
+      fetchHistory.mockResolvedValue(history());
+      render(<App />);
+      const functions = await screen.findByRole('region', { name: 'Functions' });
+      fireEvent.click(within(functions).getByRole('button', { name: 'Show history of mint' }));
+      return screen.getByRole('region', { name: 'History of mint' });
+    }
+
+    it('opens a snapshot from its history row, marks the row and lists every function', async () => {
+      const table = await openMintHistory();
+      const opener = within(table).getByRole('button', { name: 'Open details of commit bbbbbbb' });
+      opener.focus();
+      fireEvent.click(opener);
+
+      const panel = screen.getByRole('dialog', { name: /Snapshot bbbbbbb/ });
+      expect(panel).toHaveTextContent('2 of 3');
+      expect(panel).toHaveTextContent('bbbbbbb2222');
+      // A missing network is shown as not recorded, never left blank.
+      expect(within(panel).getByText('Network').nextElementSibling).toHaveTextContent('not recorded');
+      const mint = within(panel).getByRole('row', { name: /mint/ });
+      expect(mint).toHaveTextContent('150+50%');
+      expect(within(panel).getByRole('row', { name: /burn/ })).toHaveTextContent('50±0%');
+      // Values the snapshot does not report are not shown as 0.
+      expect(mint).toHaveTextContent('not reported');
+      expect(screen.getByRole('heading', { name: /Snapshot bbbbbbb/ })).toHaveFocus();
+
+      const marked = within(table).getAllByRole('row').find(r => r.getAttribute('aria-current') === 'true');
+      expect(marked).toHaveTextContent('bbbbbbb');
+    });
+
+    it('moves through the history with previous and next', async () => {
+      const table = await openMintHistory();
+      fireEvent.click(within(table).getByRole('button', { name: 'Open details of commit ccccccc' }));
+      expect(screen.getByRole('button', { name: 'Next snapshot' })).toBeDisabled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Previous snapshot' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Previous snapshot' }));
+      const panel = screen.getByRole('dialog', { name: /Snapshot aaaaaaa/ });
+      expect(panel).toHaveTextContent('1 of 3');
+      expect(screen.getByRole('button', { name: 'Previous snapshot' })).toBeDisabled();
+      // The table follows the chosen commit.
+      const marked = within(table).getAllByRole('row').find(r => r.getAttribute('aria-current') === 'true');
+      expect(marked).toHaveTextContent('aaaaaaa');
+    });
+
+    it('closes with Escape, releases the commit and returns focus to the opener', async () => {
+      const table = await openMintHistory();
+      const opener = within(table).getByRole('button', { name: 'Open details of commit aaaaaaa' });
+      opener.focus();
+      fireEvent.click(opener);
+
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(opener).toHaveFocus();
+      expect(within(table).getAllByRole('row').some(r => r.hasAttribute('aria-current'))).toBe(false);
+    });
+
+    it('opens the latest snapshot without a mouse and returns focus to the charts when there was no opener', async () => {
+      fetchHistory.mockResolvedValue(history());
+      render(<App />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Snapshot details' }));
+      expect(screen.getByRole('dialog', { name: /Snapshot ccccccc/ })).toHaveTextContent('3 of 3');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Close snapshot details' }));
+      // fireEvent.click does not move focus, so nothing was focused when the panel opened.
+      expect(screen.getByLabelText('Charts')).toHaveFocus();
+    });
+
+    it('announces the chosen commit once with its main values', async () => {
+      fetchHistory.mockResolvedValue(history());
+      render(<App />);
+      const status = await screen.findByRole('status', { name: 'Selected commit' });
+      expect(status).toBeEmptyDOMElement();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Snapshot details' }));
+      expect(status).toHaveTextContent(
+        'Commit ccccccc selected. CPU instructions 120; read bytes 0; write bytes 0; all entries not reported; read-write entries not reported.'
+      );
+    });
+
+    it('opens a commit while comparing functions and leaves their values to the details panel', async () => {
+      fetchHistory.mockResolvedValue(history());
+      render(<App />);
+      fireEvent.click(await screen.findByRole('checkbox', { name: 'mint' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'burn' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Snapshot details' }));
+
+      // A single total would misstate a comparison, so only the commit is read out.
+      expect(screen.getByRole('status', { name: 'Selected commit' })).toHaveTextContent(/^Commit ccccccc selected\.$/);
+      const panel = screen.getByRole('dialog', { name: /Snapshot ccccccc/ });
+      expect(within(panel).getByRole('row', { name: /mint/ })).toHaveTextContent('120');
+    });
+
+    it('re-renders each chart once when a commit is chosen or released, and not for the table marks', async () => {
+      await openMintHistory();
+      const before = chartRender.mock.calls.length;
+      fireEvent.click(screen.getByRole('button', { name: 'Open details of commit aaaaaaa' }));
+      // Two charts are drawn: these schema 1.0 snapshots report no entries, so that chart is left out.
+      expect(chartRender).toHaveBeenCalledTimes(before + 2);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Close snapshot details' }));
+      expect(chartRender).toHaveBeenCalledTimes(before + 4);
+    });
+  });
 });

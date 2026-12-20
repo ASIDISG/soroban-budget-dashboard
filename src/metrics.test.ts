@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { Snapshot, SnapshotFunction } from './api';
-import { compareFunctionNames, comparisonRows, functionChanges, functionHistory, functionKey, functionSummaries, groupFunctionSummaries, hasCpuRegression, METRIC_KEYS, metricValue, OTHER_KEY, STACK_NAMED, stackedSeries, toChartPoints, topMovers, toRelativePoints } from './metrics';
+import { compareFunctionNames, comparisonRows, functionChanges, functionHistory, functionKey, functionSummaries, groupFunctionSummaries, hasCpuRegression, METRIC_KEYS, metricValue, OTHER_KEY, STACK_NAMED, stackedSeries, toChartPoints, snapshotDetail, topMovers, toRelativePoints } from './metrics';
 import type { ChartPoint, FunctionRow, MetricKey } from './metrics';
 
 function fn(name: string, overrides: Partial<SnapshotFunction> = {}): SnapshotFunction {
@@ -499,5 +499,32 @@ describe('stackedSeries', () => {
 
   it('is empty for an empty history', () => {
     expect(stackedSeries([], 'cpu_instructions', false)).toEqual({ parts: [], rows: [], grouped: [] });
+  });
+});
+
+describe('snapshotDetail', () => {
+  const history = [
+    snapshot([fn('mint', { cpu_instructions: 100 }), fn('burn')]),
+    snapshot([fn('mint', { cpu_instructions: 150 }), fn('burn'), fn('burn')]),
+  ];
+
+  it('gives the metadata and every function with its change since its previous measurement', () => {
+    const detail = snapshotDetail(history, 1);
+    expect(detail).toMatchObject({ commit: 'abcdef0123', network: 'testnet', schemaVersion: '2.0' });
+    expect(detail?.functions.map(f => f.name)).toEqual(['mint', 'burn']);
+    expect(detail?.functions[0].row.values.cpu_instructions).toBe(150);
+    expect(detail?.functions[0].row.changePct.cpu_instructions).toBe(50);
+    // A repeated name is listed once and counts as unmeasured.
+    expect(detail?.functions[1].row).toMatchObject({ present: false, repeated: true });
+  });
+
+  it('keeps missing metadata empty for the panel to show as not recorded', () => {
+    const detail = snapshotDetail([{ ...snapshot([]), commit_sha: '', network: '' }], 0);
+    expect(detail).toMatchObject({ commit: '', network: '', functions: [] });
+  });
+
+  it('is null outside the history', () => {
+    expect(snapshotDetail(history, 2)).toBeNull();
+    expect(snapshotDetail(history, -1)).toBeNull();
   });
 });

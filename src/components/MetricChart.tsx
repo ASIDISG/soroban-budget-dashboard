@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ReferenceLine } from 'recharts';
+import { pointIndex, SYNC_ID } from '../chartSync';
 import type { RelativeBase, SeriesRow } from '../metrics';
 import { computeAxis, DEFAULT_AXIS_MODE, hasExtremeValue, logUseful } from '../axis';
 import type { AxisMode } from '../axis';
@@ -23,6 +24,12 @@ interface MetricChartProps {
   // Fit the vertical axis to the data instead of starting it at 0, for a section of the history.
   // It is the default only: a `mode` the reader chose wins. Neither applies to the relative view.
   fitAxis?: boolean;
+  // The commit chosen for comparison, as an index into data; marked until it is released.
+  pinnedIndex: number | null;
+  // The commit under the pointer, or null when the pointer leaves. Must be a stable function,
+  // so moving the pointer does not re-render the charts (see Dashboard).
+  onHover: (index: number | null) => void;
+  onPin: (index: number) => void;
   mode?: AxisMode;
   // Identifies the chart to `onModeChange`, which stays the same function between renders (D15).
   chartId: string;
@@ -50,7 +57,7 @@ function textAlternative(data: SeriesRow[], s: MetricSeries, unit: string, bases
   return `${s.name}: ${(first[s.key] as number).toLocaleString()} ${unit} at ${first.commit}, ${(last[s.key] as number).toLocaleString()} ${unit} at ${last.commit}.`;
 }
 
-function MetricChart({ title, unit, data, series, bases, fitAxis, mode, chartId, onModeChange }: MetricChartProps) {
+function MetricChart({ title, unit, data, series, bases, fitAxis, pinnedIndex, onHover, onPin, mode, chartId, onModeChange }: MetricChartProps) {
   const relative = bases !== undefined;
   const reported = relative
     ? series.some(s => bases[s.key]?.status !== 'unreported')
@@ -111,7 +118,18 @@ function MetricChart({ title, unit, data, series, bases, fitAxis, mode, chartId,
         <>
           <div className="h-[300px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={data} margin={{ top: 10, right: 30, left: 20, bottom: 10 }}>
+              <LineChart
+                data={data}
+                margin={{ top: 10, right: 30, left: 20, bottom: 10 }}
+                syncId={SYNC_ID}
+                onMouseMove={state => onHover(pointIndex(state))}
+                onMouseLeave={() => onHover(null)}
+                onClick={state => {
+                  const index = pointIndex(state);
+                  if (index !== null) onPin(index);
+                }}
+                style={{ cursor: 'pointer' }}
+              >
                 <CartesianGrid strokeDasharray="2 2" stroke="rgba(0,255,157,0.1)" vertical={false} />
                 <XAxis
                   dataKey="commit"
@@ -151,7 +169,14 @@ function MetricChart({ title, unit, data, series, bases, fitAxis, mode, chartId,
                     return n === 0 ? '0% (no change)' : percent(n);
                   }}
                   cursor={{ stroke: 'rgba(0,255,157,0.5)', strokeWidth: 1, strokeDasharray: '4 4' }}
+                  // Each chart keeps its tooltip inside its own box, so they never overlap or leave the screen.
+                  allowEscapeViewBox={{ x: false, y: false }}
+                  isAnimationActive={false}
                 />
+                {pinnedIndex !== null && data[pinnedIndex] && (
+                  // shortcut: positioned by commit label, so two snapshots with the same short SHA share a line; key by index if that shows up.
+                  <ReferenceLine x={data[pinnedIndex].commit} stroke="#ffffff" strokeWidth={2} ifOverflow="hidden" />
+                )}
                 {relative && (
                   <ReferenceLine
                     y={0}
