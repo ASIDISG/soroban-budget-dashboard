@@ -1,8 +1,11 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useContext, useMemo, useState } from 'react';
 import { ArrowDownRight, ArrowUpRight, Activity } from 'lucide-react';
 import { METRIC_KEYS, topMovers } from '../metrics';
 import type { FunctionMover, MetricKey, MoverPeriod } from '../metrics';
 import type { Snapshot } from '../api';
+import { formatChange, METRIC_UNITS, numberFormatter } from '../numbers';
+import { NumberSettingsContext } from '../numberContext';
+import { Num } from './Num';
 
 const METRIC_LABELS: Record<MetricKey, string> = {
   cpu_instructions: 'CPU instructions',
@@ -18,17 +21,8 @@ const PERIOD_LABELS: { value: MoverPeriod; label: string }[] = [
   { value: 'all', label: 'Whole history' },
 ];
 
-const integer = new Intl.NumberFormat('en-US');
-
-function formatDelta(delta: number): string {
-  return `${delta > 0 ? '+' : ''}${integer.format(delta)}`;
-}
-
 function formatPct(pct: number | null): string {
-  if (pct === null) return 'n/a';
-  const rounded = Math.round(pct * 10) / 10;
-  if (rounded === 0) return '±0%';
-  return `${rounded > 0 ? '+' : ''}${rounded}%`;
+  return formatChange(pct) ?? 'n/a';
 }
 
 function MoverList({
@@ -36,14 +30,18 @@ function MoverList({
   items,
   emptyText,
   tone,
+  metric,
   onSelect,
 }: {
   title: string;
   items: FunctionMover[];
   emptyText: string;
   tone: 'rise' | 'fall';
+  metric: MetricKey;
   onSelect: (name: string) => void;
 }) {
+  const settings = useContext(NumberSettingsContext);
+  const format = numberFormatter(items.map(m => Math.abs(m.delta)), METRIC_UNITS[metric], settings);
   const isRise = tone === 'rise';
   const accent = isRise ? 'text-[#ff0080]' : 'text-[#00ff9d]';
   const border = isRise ? 'border-[#ff0080]' : 'border-[#00ff9d]/50';
@@ -73,7 +71,8 @@ function MoverList({
                 {m.name}
               </button>
               <span className={`${accent} whitespace-nowrap font-bold`}>
-                {formatDelta(m.delta)}{' '}
+                {m.delta > 0 ? '+' : m.delta < 0 ? '-' : ''}
+                <Num shown={format(Math.abs(m.delta))} />{' '}
                 <span className="text-[#00ff9d]/60 font-normal">({formatPct(m.pctChange)})</span>
               </span>
             </li>
@@ -153,6 +152,7 @@ function TopMovers({ snapshots, onSelect }: TopMoversProps) {
           items={rises}
           emptyText="No rises in this period."
           tone="rise"
+          metric={metric}
           onSelect={onSelect}
         />
         <MoverList
@@ -160,6 +160,7 @@ function TopMovers({ snapshots, onSelect }: TopMoversProps) {
           items={falls}
           emptyText="No falls in this period."
           tone="fall"
+          metric={metric}
           onSelect={onSelect}
         />
       </div>
