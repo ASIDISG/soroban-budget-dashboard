@@ -19,13 +19,21 @@ Budget Gate is not audited and not production-ready.
 
 ## What it shows
 
-- **Data source.** Enter a URL in the `DATASOURCE_URL` box. It must return a history: an object with a `snapshots` array of [core snapshots](https://github.com/BudgetGate/soroban-budget-core/blob/main/SCHEMA.md) with `schema_version` `1.0` or `2.0`. Two forms work:
+- **Data source.** Enter a URL in the `DATASOURCE_URL` box. It must return JSON in one of these forms, using [core snapshots](https://github.com/BudgetGate/soroban-budget-core/blob/main/SCHEMA.md) with `schema_version` `1.0` or `2.0`:
+  - a history: an object with a `snapshots` array;
+  - a single snapshot: an object with `schema_version`, `functions` and the other snapshot fields;
+  - a list of snapshots: a JSON array of snapshot objects, without the wrapper; it becomes a history ordered by each snapshot's `generated_at` time.
+
+  Two URL schemes work:
   - `https://…`: any URL that returns the JSON.
   - `github://owner/repo/branch/path/to/history.json`: a file in a public repository, read through the GitHub REST API without a token (60 requests per hour per IP address).
 
-  The [GitHub Action](https://github.com/BudgetGate/soroban-budget-action) writes this file when its `history-branch` input is set: each push to the default branch appends that commit's snapshot to `history.json` on the branch. For a public repository, enter `https://raw.githubusercontent.com/<owner>/<repo>/budgetgate-history/history.json` (GitHub serves it to browsers on other sites and may cache it for up to 5 minutes).
+  The [GitHub Action](https://github.com/BudgetGate/soroban-budget-action) writes this file when its `history-branch` input is set: each push to the default branch appends that commit's snapshot to `history.json` on the branch. For a public repository, enter `https://raw.githubusercontent.com/<owner>/<repo>/budgetgate-history/history.json` (GitHub serves it to browsers on other sites and may cache it for up to 5 minutes). To look at a snapshot written locally by core, serve the file over `http://localhost` or load it from a repository; the same schema checks apply.
+
+  A single snapshot is shown as a history with one entry. Because there is nothing to compare, its change percentages are empty, the regression card says it needs two snapshots instead of showing **Clear**, and trend alerts say they need at least two snapshots. A first-run guide explains what the single snapshot's numbers mean and how to start a history.
 
   Without a URL, the page shows built-in examples under a **Sample data** note. They are not measurements.
+- **Recent sources.** Successfully loaded source addresses are kept only in this browser's `localStorage` (the last 5, newest first) and offered in a keyboard-accessible list when the URL box has focus. Addresses with a user name, password or token-like query are not stored. A source can be removed, all can be cleared, and the page still works when browser storage is blocked.
 - **Charts**, per snapshot, for one function or all functions summed:
   - CPU instructions
   - Ledger bytes: read and write
@@ -38,7 +46,7 @@ Budget Gate is not audited and not production-ready.
 
   An unreported value says "not reported"; a `pct_of_network_cap` of 0 (snapshots made before core read network caps) and an empty commit SHA say "not recorded".
 - **Cards:** the latest commit, the number of tracked functions, and a regression state that checks all five metrics (CPU instructions, read/write bytes, and all/read-write entries) between the last two snapshots for an increase of more than 10% or any rise from 0, showing how many functions and which metrics are affected. Unknown values are skipped, and the 10% threshold is fixed; core's own thresholds are not applied here.
-- **Network filter:** when a history contains snapshots from more than one network, a network selector appears (defaulting to the newest snapshot's network), showing each network's snapshot count and latest timestamp and stating how many snapshots on other networks are hidden. All cards, alerts, charts, and tables follow the selected network.
+- **Network filter:** when a history contains snapshots from more than one network, a network selector appears (defaulting to the newest snapshot's network), showing each network's snapshot count and latest timestamp and stating how many snapshots on other networks are hidden. All cards, alerts, charts, and tables follow the selected network. A snapshot with no recorded network is not a network of its own: it is shown with the rest when the history has one network, and hidden (and counted) when it has more.
 - **Trend alerts**, above the charts, for functions in the latest snapshot. They catch slow growth that the single-commit card misses:
   - **Cap projection:** a least-squares line through the function's `pct_of_network_cap` over its last 5 measurements; flagged when the line reaches 80% within 10 commits, or the share is already at 80%. Needs 5 measurements with a cap figure (snapshots made before core read caps have 0 and are skipped); the panel says when no function has them. `pct_of_network_cap` is the highest share of any one metric's cap, so the alert does not say which metric.
   - **Creep:** a metric that rose in each of the function's last 3 measurements and by 10% or more in total.
@@ -53,7 +61,7 @@ Budget Gate is not audited and not production-ready.
 
 ## Development
 
-How the app loads, checks and charts the history, and why: [ARCHITECTURE.md](ARCHITECTURE.md).
+How the app loads, checks and charts the history, and why: [ARCHITECTURE.md](ARCHITECTURE.md). Tests use real snapshots copied from core's `testdata/` with their origin stated in [`src/testdata/README.md`](src/testdata/README.md).
 
 Requires Node.js 24 (what CI uses).
 

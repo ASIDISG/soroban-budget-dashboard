@@ -1,6 +1,7 @@
-import { memo } from 'react';
-import { ArrowLeft, ChevronRight, ListTree, History } from 'lucide-react';
-import type { FunctionRow, FunctionSummary, MetricKey } from '../metrics';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ChevronLeft, ChevronRight, ListTree, History, X } from 'lucide-react';
+import { groupFunctionSummaries } from '../metrics';
+import type { FunctionGroup, FunctionGroupSeparator, FunctionRow, FunctionSummary, MetricKey, SnapshotDetail } from '../metrics';
 
 const COLUMNS: { key: MetricKey; label: string }[] = [
   { key: 'cpu_instructions', label: 'CPU instructions' },
@@ -8,6 +9,14 @@ const COLUMNS: { key: MetricKey; label: string }[] = [
   { key: 'write_bytes', label: 'Write bytes' },
   { key: 'read_entries', label: 'All entries' },
   { key: 'write_entries', label: 'Read-write entries' },
+];
+
+const GROUPING_OPTIONS: { value: '' | FunctionGroupSeparator; label: string }[] = [
+  { value: '', label: 'Off' },
+  { value: '_', label: 'Underscore (_)' },
+  { value: '.', label: 'Dot (.)' },
+  { value: '/', label: 'Slash (/)' },
+  { value: '::', label: 'Double colon (::)' },
 ];
 
 const integer = new Intl.NumberFormat('en-US');
@@ -34,6 +43,29 @@ function formatCap(pct: number | null): string {
   return pct === null ? 'not recorded' : `${pct}%`;
 }
 
+function functionCount(count: number): string {
+  return `${count} ${count === 1 ? 'function' : 'functions'}`;
+}
+
+function largestChangeText(group: FunctionGroup): string {
+  if (!group.largestChange) return 'Largest change not reported';
+  const metric = COLUMNS.find(column => column.key === group.largestChange?.metric);
+  return `Largest change: ${group.largestChange.functionName} ${metric?.label ?? group.largestChange.metric} ${formatChange(group.largestChange.changePct)}`;
+}
+
+function groupingStorageKey(sourceKey: string): string {
+  return `soroban-budget-dashboard:function-grouping:${encodeURIComponent(sourceKey)}`;
+}
+
+function readStoredGrouping(sourceKey: string): '' | FunctionGroupSeparator {
+  try {
+    const stored = window.localStorage.getItem(groupingStorageKey(sourceKey));
+    return GROUPING_OPTIONS.some(option => option.value === stored) ? (stored as '' | FunctionGroupSeparator) : '';
+  } catch {
+    return '';
+  }
+}
+
 const th = 'px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-[#00ff9d]/70 whitespace-nowrap';
 const td = 'px-4 py-3 text-xs whitespace-nowrap';
 
@@ -52,74 +84,210 @@ function MetricCell({ row, metric }: { row: FunctionRow; metric: MetricKey }) {
   );
 }
 
+function SummaryTable({
+  summaries,
+  onSelect,
+  caption,
+}: {
+  summaries: FunctionSummary[];
+  onSelect: (name: string) => void;
+  caption: string;
+}) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full border-collapse font-mono">
+        <caption className="sr-only">{caption}</caption>
+        <thead>
+          <tr className="border-b border-[#00ff9d]/20">
+            <th className={th} scope="col">Function</th>
+            <th className={th} scope="col">Measured at</th>
+            {COLUMNS.map(c => <th key={c.key} className={`${th} text-right`} scope="col">{c.label}</th>)}
+            <th className={`${th} text-right`} scope="col">Of network cap</th>
+          </tr>
+        </thead>
+        <tbody>
+          {summaries.map(({ name, latest, inLatestSnapshot }) => (
+            <tr key={name} className="border-b border-[#00ff9d]/10 hover:bg-[#00ff9d]/5">
+              <th className={`${td} text-left`} scope="row">
+                <button
+                  type="button"
+                  onClick={() => onSelect(name)}
+                  className="flex items-center gap-1 text-[#00ff9d] font-bold hover:underline"
+                  aria-label={`Show history of ${name}`}
+                >
+                  {name}
+                  <ChevronRight className="w-3 h-3" />
+                </button>
+              </th>
+              <td className={`${td} text-[#00ff9d]/70`}>
+                {formatCommit(latest.commit)}
+                {!inLatestSnapshot && <span className="ml-2 text-[#ff0080] uppercase">not in latest snapshot</span>}
+              </td>
+              {latest.present ? (
+                <>
+                  {COLUMNS.map(c => <MetricCell key={c.key} row={latest} metric={c.key} />)}
+                  <td className={`${td} text-right text-[#00ff9d]/70`}>{formatCap(latest.pctOfNetworkCap)}</td>
+                </>
+              ) : (
+                <td className={`${td} text-[#ff0080] uppercase`} colSpan={COLUMNS.length + 1}>{REPEATED_NOTE}</td>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 interface FunctionsTableProps {
   summaries: FunctionSummary[];
   onSelect: (name: string) => void;
+  // Identifies the data source, so the grouping choice is remembered per source.
+  sourceKey: string;
 }
 
 // Latest measurement of every function in the history; each row opens that function's history.
-function FunctionsTableView({ summaries, onSelect }: FunctionsTableProps) {
+// Grouping by contract is off by default and only inferred from function names, so it is
+// presented as a display choice rather than a property of the snapshot.
+function FunctionsTableView({ summaries, onSelect, sourceKey }: FunctionsTableProps) {
+  const [choice, setChoice] = useState(() => ({ sourceKey, separator: readStoredGrouping(sourceKey) }));
+  const separator = choice.sourceKey === sourceKey ? choice.separator : readStoredGrouping(sourceKey);
+
+  const grouped = useMemo(
+    () => (separator ? groupFunctionSummaries(summaries, separator) : null),
+    [summaries, separator],
+  );
+
+  const handleGroupingChange = (value: string) => {
+    const next = GROUPING_OPTIONS.some(option => option.value === value)
+      ? (value as '' | FunctionGroupSeparator)
+      : '';
+    setChoice({ sourceKey, separator: next });
+    try {
+      window.localStorage.setItem(groupingStorageKey(sourceKey), next);
+    } catch {
+      // The choice still applies for this visit when storage is unavailable.
+    }
+  };
+
   return (
     <section className="p-6 bg-black/40 border-t border-[#00ff9d]/20" aria-label="Functions">
-      <h3 className="text-sm font-bold text-[#00ff9d] uppercase tracking-widest mb-1 flex items-center gap-2">
-        <ListTree className="w-4 h-4" /> Functions
-      </h3>
-      <p className="text-[10px] text-[#00ff9d]/50 uppercase mb-4">
-        Latest measurement of each function, with the change since its previous one. Select a function for its full history.
-      </p>
-      <div className="overflow-x-auto">
-        <table className="w-full border-collapse font-mono">
-          <thead>
-            <tr className="border-b border-[#00ff9d]/20">
-              <th className={th} scope="col">Function</th>
-              <th className={th} scope="col">Measured at</th>
-              {COLUMNS.map(c => <th key={c.key} className={`${th} text-right`} scope="col">{c.label}</th>)}
-              <th className={`${th} text-right`} scope="col">Of network cap</th>
-            </tr>
-          </thead>
-          <tbody>
-            {summaries.map(({ name, latest, inLatestSnapshot }) => (
-              <tr key={name} className="border-b border-[#00ff9d]/10 hover:bg-[#00ff9d]/5">
-                <th className={`${td} text-left`} scope="row">
-                  <button
-                    type="button"
-                    onClick={() => onSelect(name)}
-                    className="flex items-center gap-1 text-[#00ff9d] font-bold hover:underline"
-                    aria-label={`Show history of ${name}`}
-                  >
-                    {name}
-                    <ChevronRight className="w-3 h-3" />
-                  </button>
-                </th>
-                <td className={`${td} text-[#00ff9d]/70`}>
-                  {formatCommit(latest.commit)}
-                  {!inLatestSnapshot && <span className="ml-2 text-[#ff0080] uppercase">not in latest snapshot</span>}
-                </td>
-                {latest.present ? (
-                  <>
-                    {COLUMNS.map(c => <MetricCell key={c.key} row={latest} metric={c.key} />)}
-                    <td className={`${td} text-right text-[#00ff9d]/70`}>{formatCap(latest.pctOfNetworkCap)}</td>
-                  </>
-                ) : (
-                  <td className={`${td} text-[#ff0080] uppercase`} colSpan={COLUMNS.length + 1}>{REPEATED_NOTE}</td>
-                )}
-              </tr>
+      <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4 mb-4">
+        <div>
+          <h3 className="text-sm font-bold text-[#00ff9d] uppercase tracking-widest mb-1 flex items-center gap-2">
+            <ListTree className="w-4 h-4" /> Functions
+          </h3>
+          <p className="text-[10px] text-[#00ff9d]/50 uppercase">
+            Latest measurement of each function, with the change since its previous one. Select a function for its full history.
+          </p>
+        </div>
+        <div className="shrink-0">
+          <label htmlFor="function-grouping" className="block text-xs text-[#00ff9d] font-bold uppercase tracking-widest mb-1">
+            Group by contract
+          </label>
+          <select
+            id="function-grouping"
+            value={separator}
+            onChange={event => handleGroupingChange(event.target.value)}
+            aria-describedby="function-grouping-hint"
+            className="glass-input text-[#00ff9d] text-xs block w-full lg:w-56 p-2 outline-none cursor-pointer font-mono"
+          >
+            {GROUPING_OPTIONS.map(option => (
+              <option key={option.value || 'off'} value={option.value} className="bg-[#030303]">
+                {option.label}
+              </option>
             ))}
-          </tbody>
-        </table>
+          </select>
+          <p id="function-grouping-hint" className="text-[10px] text-[#00ff9d]/50 mt-1 max-w-56">
+            Inferred from function names; display only. Remembered for this data source.
+          </p>
+        </div>
       </div>
+
+      {!grouped ? (
+        <SummaryTable summaries={summaries} onSelect={onSelect} caption="All functions" />
+      ) : (
+        <div className="space-y-4">
+          {grouped.groups.map(group => (
+            <details key={group.name} open className="border border-[#00ff9d]/20 bg-[#00ff9d]/5">
+              <summary className="cursor-pointer px-4 py-3 text-xs text-[#00ff9d] hover:bg-[#00ff9d]/10">
+                <span className="font-bold">{group.name}</span>
+                <span className="text-[#00ff9d]/60"> · {functionCount(group.summaries.length)} · {largestChangeText(group)}</span>
+              </summary>
+              <SummaryTable summaries={group.summaries} onSelect={onSelect} caption={`Functions in ${group.name}`} />
+            </details>
+          ))}
+          {grouped.ungrouped.length > 0 && (
+            <details open className="border border-[#00ff9d]/20">
+              <summary className="cursor-pointer px-4 py-3 text-xs text-[#00ff9d] hover:bg-[#00ff9d]/10">
+                <span className="font-bold">Ungrouped functions</span>
+                <span className="text-[#00ff9d]/60"> · {functionCount(grouped.ungrouped.length)}</span>
+              </summary>
+              <SummaryTable summaries={grouped.ungrouped} onSelect={onSelect} caption="Functions without a group" />
+            </details>
+          )}
+          {grouped.groups.length === 0 && grouped.ungrouped.length === 0 && (
+            <p className="text-xs text-[#00ff9d]/60">No functions to group.</p>
+          )}
+        </div>
+      )}
     </section>
   );
 }
+
+interface HistoryRowProps {
+  row: FunctionRow;
+  index: number;
+  highlighted: boolean;
+  pinned: boolean;
+  onOpen: (index: number) => void;
+}
+
+// Memoized, so moving the highlight re-renders only the row it leaves and the row it reaches.
+const HistoryRow = memo(function HistoryRow({ row, index, highlighted, pinned, onOpen }: HistoryRowProps) {
+  return (
+    <tr
+      aria-current={pinned ? 'true' : undefined}
+      className={`border-b border-[#00ff9d]/10 ${highlighted ? 'bg-[#00ff9d]/15 outline outline-1 outline-[#00ff9d]' : ''}`}
+    >
+      <th className={`${td} text-left`} scope="row">
+        <button
+          type="button"
+          onClick={() => onOpen(index)}
+          className="flex items-center gap-1 text-[#00ff9d] font-bold hover:underline"
+          aria-label={`Open details of commit ${formatCommit(row.commit)}`}
+        >
+          {formatCommit(row.commit)}
+          <ChevronRight className="w-3 h-3" />
+        </button>
+      </th>
+      <td className={`${td} text-[#00ff9d]/70`}>{row.generatedAt ? new Date(row.generatedAt).toLocaleString() : 'not recorded'}</td>
+      {row.present ? (
+        <>
+          {COLUMNS.map(c => <MetricCell key={c.key} row={row} metric={c.key} />)}
+          <td className={`${td} text-right text-[#00ff9d]/70`}>{formatCap(row.pctOfNetworkCap)}</td>
+        </>
+      ) : (
+        <td className={`${td} text-[#ff0080] uppercase`} colSpan={COLUMNS.length + 1}>
+          {row.repeated ? REPEATED_NOTE : 'Not in this snapshot'}
+        </td>
+      )}
+    </tr>
+  );
+});
 
 interface FunctionHistoryTableProps {
   name: string;
   rows: FunctionRow[];
   onBack: () => void;
+  // Snapshot index of the commit highlighted on the charts, and of the one chosen for comparison.
+  highlightedIndex: number | null;
+  pinnedIndex: number | null;
+  onOpen: (index: number) => void;
 }
 
 // Every snapshot's measurement of one function, newest first, so a jump can be traced to its commit.
-function FunctionHistoryTableView({ name, rows, onBack }: FunctionHistoryTableProps) {
+function FunctionHistoryTableView({ name, rows, onBack, highlightedIndex, pinnedIndex, onOpen }: FunctionHistoryTableProps) {
   const newestFirst = [...rows].reverse();
   return (
     <section className="p-6 bg-black/40 border-t border-[#00ff9d]/20" aria-label={`History of ${name}`}>
@@ -147,25 +315,110 @@ function FunctionHistoryTableView({ name, rows, onBack }: FunctionHistoryTablePr
             </tr>
           </thead>
           <tbody>
-            {newestFirst.map((row, i) => (
-              <tr key={`${row.commit}-${i}`} className="border-b border-[#00ff9d]/10">
-                <th className={`${td} text-left text-[#00ff9d] font-bold`} scope="row">{formatCommit(row.commit)}</th>
-                <td className={`${td} text-[#00ff9d]/70`}>{row.generatedAt ? new Date(row.generatedAt).toLocaleString() : 'not recorded'}</td>
-                {row.present ? (
-                  <>
-                    {COLUMNS.map(c => <MetricCell key={c.key} row={row} metric={c.key} />)}
-                    <td className={`${td} text-right text-[#00ff9d]/70`}>{formatCap(row.pctOfNetworkCap)}</td>
-                  </>
-                ) : (
-                  <td className={`${td} text-[#ff0080] uppercase`} colSpan={COLUMNS.length + 1}>
-                    {row.repeated ? REPEATED_NOTE : 'Not in this snapshot'}
-                  </td>
-                )}
-              </tr>
-            ))}
+            {newestFirst.map((row, i) => {
+              const index = rows.length - 1 - i;
+              return (
+                <HistoryRow
+                  key={`${row.commit}-${i}`}
+                  row={row}
+                  index={index}
+                  highlighted={index === highlightedIndex}
+                  pinned={index === pinnedIndex}
+                  onOpen={onOpen}
+                />
+              );
+            })}
           </tbody>
         </table>
       </div>
+    </section>
+  );
+}
+
+function notRecorded(value: string): string {
+  return value === '' ? 'not recorded' : value;
+}
+
+interface SnapshotDetailsProps {
+  detail: SnapshotDetail;
+  index: number;
+  count: number;
+  onMove: (index: number) => void;
+  onClose: () => void;
+}
+
+// One snapshot's metadata and every function's values, opened from a chart point or a history row.
+// Escape or the close button releases the commit; the opener returns focus to the chart.
+export function SnapshotDetails({ detail, index, count, onMove, onClose }: SnapshotDetailsProps) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus(), []);
+  const title = `Snapshot ${notRecorded(detail.commit.substring(0, 7))}`;
+  return (
+    <section
+      role="dialog"
+      aria-labelledby="snapshot-details-title"
+      className="p-6 bg-black/60 border-t-2 border-white/60"
+      onKeyDown={e => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          onClose();
+        }
+      }}
+    >
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-4">
+        <div>
+          <h3 id="snapshot-details-title" ref={heading} tabIndex={-1} className="text-sm font-bold text-white uppercase tracking-widest mb-2 outline-none">
+            {title} <span className="text-[#00ff9d]/60 font-normal">({index + 1} of {count})</span>
+          </h3>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[10px] uppercase text-[#00ff9d]/70">
+            <dt>Commit</dt><dd className="text-white normal-case break-all">{notRecorded(detail.commit)}</dd>
+            <dt>Generated</dt><dd className="text-white">{detail.generatedAt ? new Date(detail.generatedAt).toLocaleString() : 'not recorded'}</dd>
+            <dt>Network</dt><dd className="text-white">{notRecorded(detail.network)}</dd>
+            <dt>Schema</dt><dd className="text-white">{notRecorded(detail.schemaVersion)}</dd>
+          </dl>
+        </div>
+        <div className="flex gap-2">
+          <button type="button" onClick={() => onMove(index - 1)} disabled={index === 0} className="glass-button px-3 py-2 flex items-center gap-1 text-xs disabled:opacity-30" aria-label="Previous snapshot">
+            <ChevronLeft className="w-4 h-4" /> Prev
+          </button>
+          <button type="button" onClick={() => onMove(index + 1)} disabled={index === count - 1} className="glass-button px-3 py-2 flex items-center gap-1 text-xs disabled:opacity-30" aria-label="Next snapshot">
+            Next <ChevronRight className="w-4 h-4" />
+          </button>
+          <button type="button" onClick={onClose} className="glass-button px-3 py-2 flex items-center gap-1 text-xs" aria-label="Close snapshot details">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+      {detail.functions.length === 0 ? (
+        <p className="text-xs text-[#00ff9d]/60 uppercase">No functions recorded in this snapshot.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse font-mono">
+            <thead>
+              <tr className="border-b border-[#00ff9d]/20">
+                <th className={th} scope="col">Function</th>
+                {COLUMNS.map(c => <th key={c.key} className={`${th} text-right`} scope="col">{c.label}</th>)}
+                <th className={`${th} text-right`} scope="col">Of network cap</th>
+              </tr>
+            </thead>
+            <tbody>
+              {detail.functions.map(({ name, row }) => (
+                <tr key={name} className="border-b border-[#00ff9d]/10">
+                  <th className={`${td} text-left text-[#00ff9d] font-bold`} scope="row">{name}</th>
+                  {row.present ? (
+                    <>
+                      {COLUMNS.map(c => <MetricCell key={c.key} row={row} metric={c.key} />)}
+                      <td className={`${td} text-right text-[#00ff9d]/70`}>{formatCap(row.pctOfNetworkCap)}</td>
+                    </>
+                  ) : (
+                    <td className={`${td} text-[#ff0080] uppercase`} colSpan={COLUMNS.length + 1}>{REPEATED_NOTE}</td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </section>
   );
 }

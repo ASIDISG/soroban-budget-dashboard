@@ -39,14 +39,15 @@ function CreepLine({ trend }: { trend: CreepTrend }) {
 interface TrendAlertsProps {
   trends: Trend[];
   capRuleApplies: boolean;
-  hasEnoughSnapshots?: boolean;
+  snapshotCount: number;
   onSelect: (name: string) => void;
 }
 
 // Functions trending toward a network cap or creeping up over several commits, which the
 // single-commit regression card cannot see.
-function TrendAlerts({ trends, capRuleApplies, hasEnoughSnapshots = true, onSelect }: TrendAlertsProps) {
+function TrendAlerts({ trends, capRuleApplies, snapshotCount, onSelect }: TrendAlertsProps) {
   const flagged = trends.length > 0;
+  const hasComparison = snapshotCount >= 2;
   return (
     <section
       aria-label="Trend alerts"
@@ -56,7 +57,9 @@ function TrendAlerts({ trends, capRuleApplies, hasEnoughSnapshots = true, onSele
         {flagged ? <TrendingUp className="w-5 h-5" /> : <CheckCircle2 className="w-5 h-5" />}
         <h2 className="text-sm font-bold tracking-widest uppercase">Trend alerts</h2>
       </div>
-      {flagged ? (
+      {!hasComparison ? (
+        <p className="text-xs text-[#00ff9d]/80">Trend alerts need at least two snapshots to compare. This data source has one.</p>
+      ) : flagged ? (
         <ul className="space-y-4">
           {trends.map(t => (
             <li key={`${t.name}-${t.kind}-${t.kind === 'creep' ? t.metric : ''}`} className="text-xs text-[#00ff9d]/80 leading-relaxed border-l-2 border-[#ff0080] pl-3">
@@ -77,8 +80,7 @@ function TrendAlerts({ trends, capRuleApplies, hasEnoughSnapshots = true, onSele
       )}
       <p className="text-[10px] text-[#00ff9d]/50 uppercase mt-4 leading-relaxed">
         Rules: a line through the share of network cap over the last {CAP_WINDOW} measurements, alerting when it reaches {CAP_WARNING_PCT}% within {CAP_HORIZON_COMMITS} commits; creep is a metric that rose in each of the last {CREEP_RISES} measurements and by {CREEP_TOTAL_PCT}% or more in total.
-        {!hasEnoughSnapshots && ' Trend detection needs at least 2 snapshots.'}
-        {!capRuleApplies && ` The cap rule needs ${CAP_WINDOW} measurements with a network-cap figure, which no function has here.`}
+        {hasComparison && !capRuleApplies && ` The cap rule needs ${CAP_WINDOW} measurements with a network-cap figure, which no function has here.`}
       </p>
     </section>
   );

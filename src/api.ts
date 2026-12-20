@@ -123,33 +123,119 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-// Checks the history's shape and every snapshot's schema_version before any
-// field is used.
-export function parseHistory(data: unknown): SnapshotHistory {
-  if (!isRecord(data) || !Array.isArray(data.snapshots)) {
-    throw new Error('The data source is not a snapshot history: expected an object with a "snapshots" array.');
+const REQUIRED_FUNCTION_NUMBERS = [
+  'cpu_instructions',
+  'read_bytes',
+  'write_bytes',
+  'pct_of_network_cap',
+] as const;
+
+const OPTIONAL_FUNCTION_NUMBERS = [
+  'read_entries',
+  'write_entries',
+] as const;
+
+function isValidNonNegativeFinite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function validateFunctionEntry(
+  fn: unknown,
+  snapshotLabel: string,
+  index: number,
+): void {
+  if (!isRecord(fn)) {
+    throw new Error(`${snapshotLabel}, function ${index + 1} is not an object.`);
   }
+  if (typeof fn.name !== 'string' || fn.name.trim() === '') {
+    throw new Error(`${snapshotLabel}, function ${index + 1} has invalid "name": expected a non-empty string.`);
+  }
+  const fnLabel = `${snapshotLabel}, function "${fn.name}"`;
+
+  if (fn.fixture_id !== undefined && typeof fn.fixture_id !== 'string') {
+    throw new Error(`${fnLabel} has invalid "fixture_id": expected a string.`);
+  }
+
+  for (const field of REQUIRED_FUNCTION_NUMBERS) {
+    if (!isValidNonNegativeFinite(fn[field])) {
+      throw new Error(`${fnLabel} has invalid "${field}": expected a finite non-negative number.`);
+    }
+  }
+
+  if (fn.memory_bytes !== null && !isValidNonNegativeFinite(fn.memory_bytes)) {
+    throw new Error(`${fnLabel} has invalid "memory_bytes": expected a finite non-negative number or null.`);
+  }
+
+  for (const field of OPTIONAL_FUNCTION_NUMBERS) {
+    const value = fn[field];
+    if (value !== undefined && value !== null && !isValidNonNegativeFinite(value)) {
+      throw new Error(`${fnLabel} has invalid "${field}": expected a finite non-negative number, null, or undefined.`);
+    }
+  }
+}
+
+function checkSnapshot(snapshot: unknown, i: number): asserts snapshot is Snapshot {
   const supported = SUPPORTED_SCHEMA_VERSIONS.join(', ');
-  data.snapshots.forEach((snapshot: unknown, i: number) => {
-    if (!isRecord(snapshot)) {
-      throw new Error(`Snapshot ${i + 1} is not an object.`);
-    }
-    const commit = typeof snapshot.commit_sha === 'string' && snapshot.commit_sha !== ''
-      ? ` (commit ${snapshot.commit_sha.substring(0, 7)})`
-      : '';
-    const version = snapshot.schema_version;
-    if (typeof version !== 'string' || version === '') {
-      throw new Error(`Snapshot ${i + 1}${commit} has no schema_version. Supported versions: ${supported}.`);
-    }
-    if (!SUPPORTED_SCHEMA_VERSIONS.includes(version)) {
-      throw new Error(`Snapshot ${i + 1}${commit} has schema_version "${version}", which this dashboard does not support. Supported versions: ${supported}.`);
-    }
-    if (!Array.isArray(snapshot.functions)) {
-      throw new Error(`Snapshot ${i + 1}${commit} has no "functions" array.`);
-    }
+  if (!isRecord(snapshot)) {
+    throw new Error(`Snapshot ${i + 1} is not an object.`);
+  }
+  const commit = typeof snapshot.commit_sha === 'string' && snapshot.commit_sha !== ''
+    ? ` (commit ${snapshot.commit_sha.substring(0, 7)})`
+    : '';
+  const snapshotLabel = `Snapshot ${i + 1}${commit}`;
+  const version = snapshot.schema_version;
+  if (typeof version !== 'string' || version === '') {
+    throw new Error(`${snapshotLabel} has no schema_version. Supported versions: ${supported}.`);
+  }
+  if (!SUPPORTED_SCHEMA_VERSIONS.includes(version)) {
+    throw new Error(`${snapshotLabel} has schema_version "${version}", which this dashboard does not support. Supported versions: ${supported}.`);
+  }
+  if (typeof snapshot.commit_sha !== 'string') {
+    throw new Error(`${snapshotLabel} has invalid "commit_sha": expected a string.`);
+  }
+  if (typeof snapshot.generated_at !== 'string') {
+    throw new Error(`${snapshotLabel} has invalid "generated_at": expected a string.`);
+  }
+  if (!Array.isArray(snapshot.functions)) {
+    throw new Error(`${snapshotLabel} has no "functions" array.`);
+  }
+  snapshot.functions.forEach((fn: unknown, j: number) => {
+    validateFunctionEntry(fn, snapshotLabel, j);
   });
-  // The checks above cover what the dashboard relies on before reading fields.
-  return data as unknown as SnapshotHistory;
+}
+
+// Snapshots without metadata (generated_at is empty) sort as the oldest, keeping input order.
+function generatedAtMs(snapshot: Snapshot): number {
+  if (typeof snapshot.generated_at !== 'string' || snapshot.generated_at === '') return 0;
+  const time = Date.parse(snapshot.generated_at);
+  return Number.isNaN(time) ? 0 : time;
+}
+
+function chronological(snapshots: Snapshot[]): Snapshot[] {
+  return snapshots
+    .map((snapshot, index) => ({ snapshot, index, time: generatedAtMs(snapshot) }))
+    .sort((a, b) => a.time - b.time || a.index - b.index)
+    .map(entry => entry.snapshot);
+}
+
+// Checks the history's shape, every snapshot's schema_version and metadata, and
+// every function entry before any field is used. Accepts a history object, a single snapshot, or a list of
+// snapshots; a list becomes a history ordered by generated_at.
+export function parseHistory(data: unknown): SnapshotHistory {
+  if (isRecord(data) && Array.isArray(data.snapshots)) {
+    data.snapshots.forEach(checkSnapshot);
+    // The checks above cover what the dashboard relies on before reading fields.
+    return data as unknown as SnapshotHistory;
+  }
+  if (Array.isArray(data)) {
+    data.forEach(checkSnapshot);
+    return { snapshots: chronological(data) };
+  }
+  if (isRecord(data) && !('snapshots' in data) && ('schema_version' in data || 'functions' in data)) {
+    checkSnapshot(data, 0);
+    return { snapshots: [data] };
+  }
+  throw new Error('The data source is not a snapshot history: expected an object with a "snapshots" array, a single snapshot, or a list of snapshots.');
 }
 
 // The reason in a GitHub error response, with its documentation link when there is one.
@@ -205,7 +291,7 @@ function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
-    throw new Error('The data source did not return JSON. Check that the URL points to a history.json file.');
+    throw new Error('The data source did not return JSON. Check that the URL points to a history or snapshot JSON file.');
   }
 }
 
