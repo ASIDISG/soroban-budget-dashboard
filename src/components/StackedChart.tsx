@@ -1,15 +1,20 @@
 import { memo, useId, useMemo, useState } from 'react';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ReferenceLine } from 'recharts';
 import type { Snapshot } from '../api';
 import { stackedSeries } from '../metrics';
 import type { MetricKey } from '../metrics';
 import ChartFullscreen from './ChartFullscreen';
+import { pointIndex, SYNC_ID } from '../chartSync';
 
 interface StackedChartProps {
   title: string;
   unit: string;
   metric: MetricKey;
   snapshots: Snapshot[];
+  // As in MetricChart: the chosen commit as an index into snapshots, and stable pointer handlers.
+  pinnedIndex: number | null;
+  onHover: (index: number | null) => void;
+  onPin: (index: number) => void;
 }
 
 const COLORS = ['#00ff9d', '#ff0080', '#00b3ff', '#ffd400', '#b266ff', '#ff8a00'];
@@ -22,7 +27,7 @@ const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFracti
 // Larger labels on the full screen, so they can be read from across a room.
 const axisTick = (large: boolean) => ({ fill: '#00ff9d', fontSize: large ? 14 : 10, fontFamily: 'monospace' });
 
-function StackedChart({ title, unit, metric, snapshots }: StackedChartProps) {
+function StackedChart({ title, unit, metric, snapshots, pinnedIndex, onHover, onPin }: StackedChartProps) {
   const [openOther, setOpenOther] = useState(false);
   const { parts, rows, grouped } = useMemo(() => stackedSeries(snapshots, metric, openOther), [snapshots, metric, openOther]);
   // Pattern ids are page-wide, and useId's characters are not all valid in url(#...).
@@ -41,7 +46,18 @@ function StackedChart({ title, unit, metric, snapshots }: StackedChartProps) {
       {large => reported ? (
         <div className={large ? 'flex-1 min-h-[200px] w-full' : 'h-[300px] w-full'}>
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={rows} margin={{ top: 10, right: 30, left: 20, bottom: 10 }}>
+            <BarChart
+              data={rows}
+              margin={{ top: 10, right: 30, left: 20, bottom: 10 }}
+              syncId={SYNC_ID}
+              onMouseMove={state => onHover(pointIndex(state))}
+              onMouseLeave={() => onHover(null)}
+              onClick={state => {
+                const index = pointIndex(state);
+                if (index !== null) onPin(index);
+              }}
+              style={{ cursor: 'pointer' }}
+            >
               <defs>
                 {parts.map((part, i) => (
                   <pattern key={part.key} id={`${idPrefix}-${i}`} width="8" height="8" patternUnits="userSpaceOnUse">
@@ -69,7 +85,13 @@ function StackedChart({ title, unit, metric, snapshots }: StackedChartProps) {
                 formatter={(value) => `${Number(value).toLocaleString()} ${unit}`}
                 cursor={{ fill: 'rgba(0,255,157,0.08)' }}
                 itemSorter={item => -rank(item.dataKey)}
+                allowEscapeViewBox={{ x: false, y: false }}
+                isAnimationActive={false}
               />
+              {pinnedIndex !== null && rows[pinnedIndex] && (
+                // shortcut: positioned by commit label, as in MetricChart.
+                <ReferenceLine x={rows[pinnedIndex].commit} stroke="#ffffff" strokeWidth={2} ifOverflow="hidden" />
+              )}
               <Legend wrapperStyle={{ paddingTop: '24px', fontFamily: 'monospace', fontSize: large ? '15px' : '12px' }} iconType="square" itemSorter={item => rank(item.dataKey)} />
               {parts.map((part, i) => (
                 <Bar key={part.key} dataKey={part.key} name={part.label} stackId="total" fill={`url(#${idPrefix}-${i})`} isAnimationActive={false} />
